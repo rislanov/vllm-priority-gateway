@@ -255,14 +255,24 @@ func (s *Store) StreamUsageRequests(ctx context.Context, f analytics.Filter, yie
 }
 
 func queryAnalyticsSeries(ctx context.Context, q pgQuerier, f analytics.Filter, predicate string, arguments []any) ([]analytics.SeriesPoint, error) {
-	widthSeconds := analyticsBucketWidthSeconds(f.From, f.To)
-	arguments = append(append([]any(nil), arguments...), widthSeconds)
-	widthArg := len(arguments)
-	bucket := fmt.Sprintf(`date_bin($%d::bigint * interval '1 second', occurred_at, $1::timestamptz)`, widthArg)
-	rows, err := q.Query(ctx, `SELECT `+bucket+` AS bucket_start,
-		COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
-		SUM(cache_read_tokens),SUM(CASE WHEN cache_read_tokens IS NOT NULL THEN input_tokens END)
-		FROM usage_requests WHERE `+predicate+` GROUP BY bucket_start ORDER BY bucket_start ASC`, arguments...)
+	stepSeconds := int64(5 * 60)
+	if f.To.Sub(f.From) > usageDay {
+		stepSeconds = 60 * 60
+	}
+	arguments = append(append([]any(nil), arguments...), stepSeconds)
+	step := fmt.Sprintf(`($%d::bigint * interval '1 second')`, len(arguments))
+	// Bound each scan by a single bucket so a fine series can use the time
+	// index without sorting every request in the selected week.
+	predicate = strings.Replace(predicate, usageTimePredicate,
+		"occurred_at >= b.bucket_start AND occurred_at < least(b.bucket_start + "+step+", $2::timestamptz)", 1)
+	rows, err := q.Query(ctx, `SELECT b.bucket_start, current.*
+		FROM generate_series($1::timestamptz, $2::timestamptz - interval '1 microsecond', `+step+`) AS b(bucket_start)
+		CROSS JOIN LATERAL (
+			SELECT count(*), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
+				sum(cache_read_tokens), sum(input_tokens) FILTER (WHERE cache_read_tokens IS NOT NULL)
+			FROM usage_requests WHERE `+predicate+`
+		) AS current
+		ORDER BY b.bucket_start`, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -270,41 +280,17 @@ func queryAnalyticsSeries(ctx context.Context, q pgQuerier, f analytics.Filter, 
 	points := make([]analytics.SeriesPoint, 0)
 	for rows.Next() {
 		var point analytics.SeriesPoint
-		var cacheRead, cacheKnownInput *int64
-		if err := rows.Scan(&point.BucketStart, &point.RequestCount, &point.InputTokens, &point.OutputTokens, &cacheRead, &cacheKnownInput); err != nil {
+		var cacheKnownInput *int64
+		if err := rows.Scan(&point.BucketStart, &point.RequestCount, &point.InputTokens, &point.OutputTokens, &point.CacheReadTokens, &cacheKnownInput); err != nil {
 			return nil, err
 		}
 		point.BucketStart = point.BucketStart.UTC()
-		point.CacheReadTokens = cacheRead
-		if cacheRead != nil && cacheKnownInput != nil && *cacheKnownInput > 0 {
-			point.CacheHitRatio = ptr(float64(*cacheRead) / float64(*cacheKnownInput))
+		if point.CacheReadTokens != nil && cacheKnownInput != nil && *cacheKnownInput > 0 {
+			point.CacheHitRatio = ptr(ratio(*point.CacheReadTokens, *cacheKnownInput))
 		}
 		points = append(points, point)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(points) == 0 {
-		return points, nil
-	}
-	byBucket := make(map[int64]analytics.SeriesPoint, len(points))
-	for _, point := range points {
-		byBucket[point.BucketStart.UnixMicro()] = point
-	}
-	fromMicros := f.From.UnixMicro()
-	toMicros := f.To.UnixMicro()
-	widthMicros := widthSeconds * int64(time.Second/time.Microsecond)
-	bucketCount := ceilDividePositive(toMicros-fromMicros, widthMicros)
-	dense := make([]analytics.SeriesPoint, 0, int(bucketCount))
-	for atMicros := fromMicros; atMicros < toMicros; atMicros += widthMicros {
-		at := time.UnixMicro(atMicros).UTC()
-		if point, exists := byBucket[atMicros]; exists {
-			dense = append(dense, point)
-		} else {
-			dense = append(dense, analytics.SeriesPoint{BucketStart: at})
-		}
-	}
-	return dense, nil
+	return points, rows.Err()
 }
 
 func ratio(numerator, denominator int64) float64 {
@@ -337,26 +323,6 @@ func postgresTimestampCeiling(value time.Time) time.Time {
 		result = result.Add(time.Microsecond)
 	}
 	return result
-}
-
-func analyticsBucketWidthSeconds(from, to time.Time) int64 {
-	const (
-		fiveMinutesSeconds = int64((5 * time.Minute) / time.Second)
-		hourSeconds        = int64(time.Hour / time.Second)
-		daySeconds         = int64((24 * time.Hour) / time.Second)
-		microsPerSecond    = int64(time.Second / time.Microsecond)
-		maxPoints          = int64(366)
-	)
-	rangeWidthMicros := to.UnixMicro() - from.UnixMicro()
-	switch {
-	case rangeWidthMicros <= 24*hourSeconds*microsPerSecond:
-		return fiveMinutesSeconds
-	case rangeWidthMicros <= 7*24*hourSeconds*microsPerSecond:
-		return hourSeconds
-	default:
-		wholeDays := ceilDividePositive(rangeWidthMicros, daySeconds*microsPerSecond)
-		return ceilDividePositive(wholeDays, maxPoints) * daySeconds
-	}
 }
 
 func ceilDividePositive(dividend, divisor int64) int64 {

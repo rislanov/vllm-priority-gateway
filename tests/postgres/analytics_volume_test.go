@@ -49,6 +49,9 @@ func prepareAnalyticsVolume(t *testing.T, dsn string, now time.Time, size int64)
 		t.Fatal(err)
 	}
 	started := time.Now()
+	if _, err := conn.Exec(ctx, `DROP INDEX usage_requests_time_idx, usage_requests_client_time_idx, usage_requests_model_time_idx`); err != nil {
+		t.Fatal(err)
+	}
 	_, err = conn.Exec(ctx, `INSERT INTO usage_requests (
 		occurred_at,request_id,client_id,client_name,model_pool_id,model_name,backend_name,
 		http_status,duration_ms,retry_count,disconnected,usage_available,input_tokens,output_tokens,cache_read_tokens
@@ -63,7 +66,10 @@ func prepareAnalyticsVolume(t *testing.T, dsn string, now time.Time, size int64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "ANALYZE usage_requests"); err != nil {
+	if _, err := conn.Exec(ctx, `CREATE INDEX usage_requests_time_idx ON usage_requests(occurred_at DESC, id DESC);
+		CREATE INDEX usage_requests_client_time_idx ON usage_requests(client_id, occurred_at DESC);
+		CREATE INDEX usage_requests_model_time_idx ON usage_requests(model_pool_id, occurred_at DESC);
+		ANALYZE usage_requests`); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("seed %d rows in %s", size, time.Since(started))
