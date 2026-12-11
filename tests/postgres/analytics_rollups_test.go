@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,14 @@ import (
 func TestPostgresAnalyticsMigration(t *testing.T) {
 	dsn := emptyMigrationSchema(t)
 	ctx := t.Context()
+	connection, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := connection.Query()
+	options.Set("timezone", "Pacific/Auckland")
+	connection.RawQuery = options.Encode()
+	dsn = connection.String()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -39,11 +48,11 @@ func TestPostgresAnalyticsMigration(t *testing.T) {
 		INSERT INTO usage_requests (occurred_at, request_id, client_id, client_name, model_pool_id, model_name,
 			backend_name, http_status, duration_ms, retry_count, disconnected, usage_available,
 			input_tokens, output_tokens, cache_read_tokens)
-		VALUES ('2026-08-01 23:59:00Z','a',1,'Before',2,'Model', '',200,1,0,false,true,10,2,4),
-		       ('2026-08-01 23:59:00Z','b',1,'Latest',2,'Model', '',200,1,0,false,true,20,3,NULL),
-		       ('2026-08-01 23:59:00Z','c',1,'Latest',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL),
-		       ('2026-10-01 00:00:00Z','d',9,'Other',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL),
-		       ('2026-11-01 00:00:00Z','e',9,'Other',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL);
+		VALUES ('2026-08-03 23:59:00Z','a',1,'Before',2,'Model', '',200,1,0,false,true,10,2,4),
+		       ('2026-08-03 23:59:00Z','b',1,'Latest',2,'Model', '',200,1,0,false,true,20,3,NULL),
+		       ('2026-08-03 23:59:00Z','c',1,'Latest',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL),
+		       ('2026-10-01 23:59:00Z','d',9,'Other',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL),
+		       ('2026-10-31 23:59:00Z','e',9,'Other',2,'Model', '',200,1,0,false,false,NULL,NULL,NULL);
 		CREATE TABLE original_usage AS TABLE usage_requests;
 	`)
 	if err != nil {
@@ -68,7 +77,7 @@ func TestPostgresAnalyticsMigration(t *testing.T) {
 		var requests, input, output, cached, known int64
 		var name string
 		err = conn.QueryRow(ctx, `SELECT request_count,input_tokens,output_tokens,cache_read_tokens,cache_known_input_tokens,last_client_name
-			FROM usage_daily WHERE day_utc = '2026-08-01' AND client_id = 1 AND model_pool_id = 2 AND usage_available`).
+			FROM usage_daily WHERE day_utc = '2026-08-03' AND client_id = 1 AND model_pool_id = 2 AND usage_available`).
 			Scan(&requests, &input, &output, &cached, &known, &name)
 		if err != nil || requests != 2 || input != 30 || output != 5 || cached != 4 || known != 10 || name != "Latest" {
 			t.Fatalf("daily group = %d %d %d %d %d %q, error = %v", requests, input, output, cached, known, name, err)

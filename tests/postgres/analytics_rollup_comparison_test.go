@@ -19,11 +19,15 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 		boundaries = append(boundaries, end.Add(-width))
 	}
 	var records []analytics.RequestRecord
-	input, output, cache := int64(10), int64(2), int64(4)
+	input, output, cache, zero := int64(10), int64(2), int64(4), int64(0)
 	for i, at := range boundaries {
+		cacheRead := &cache
+		if i == 2 {
+			cacheRead = &zero
+		}
 		records = append(records,
 			postgresAnalyticsRecord(fmt.Sprintf("%d-a", i), at.Add(-time.Microsecond), 1, "Client", 2, "Model", &input, &output, nil),
-			postgresAnalyticsRecord(fmt.Sprintf("%d-b", i), at, 1, "Client", 2, "Model", &input, &output, &cache),
+			postgresAnalyticsRecord(fmt.Sprintf("%d-b", i), at, 1, "Client", 2, "Model", &input, &output, cacheRead),
 			postgresAnalyticsRecord(fmt.Sprintf("%d-c", i), at.Add(time.Microsecond), 1, "Client", 3, "Other", nil, nil, nil),
 			postgresAnalyticsRecord(fmt.Sprintf("%d-d", i), at.Add(2*time.Microsecond), 4, "Other", 2, "Model", nil, nil, nil))
 	}
@@ -39,7 +43,7 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 		for i, filter := range filters {
 			t.Run(fmt.Sprintf("%s/filter-%d", width, i), func(t *testing.T) {
 				filter.From, filter.To = end.Add(-width), end
-				var count, measured, tokens, generated, cached int64
+				var count, measured, tokens, generated, cached, cacheKnownInput int64
 				bucketWidth, origin := 5*time.Minute, filter.From
 				switch {
 				case width > 7*24*time.Hour:
@@ -73,6 +77,7 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 					buckets[start] = bucket
 					if r.CacheReadTokens != nil {
 						cached += *r.CacheReadTokens
+						cacheKnownInput += *r.InputTokens
 					}
 				}
 				got, page, err := store.AnalyticsDashboard(ctx, filter, 100, 0)
@@ -83,8 +88,12 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 				if s.RequestCount != count || s.MeteredRequestCount != measured || s.InputTokens != tokens || s.OutputTokens != generated || page.Total != count {
 					t.Fatalf("summary=%+v details=%d, want count=%d metered=%d input=%d output=%d", s, page.Total, count, measured, tokens, generated)
 				}
-				if (cached == 0 && s.CacheReadTokens != nil) || (cached > 0 && (s.CacheReadTokens == nil || *s.CacheReadTokens != cached)) {
+				if (cacheKnownInput == 0 && s.CacheReadTokens != nil) || (cacheKnownInput > 0 && (s.CacheReadTokens == nil || *s.CacheReadTokens != cached)) {
 					t.Fatalf("cache=%v, want %d reported tokens or nil for unknown", s.CacheReadTokens, cached)
+				}
+				if cacheKnownInput > 0 && (s.CacheHitRatio == nil || *s.CacheHitRatio != float64(cached)/float64(cacheKnownInput) ||
+					s.UncachedInputTokens == nil || *s.UncachedInputTokens != cacheKnownInput-cached) {
+					t.Fatalf("cache totals use the wrong input subset: %+v, want cached=%d known=%d", s, cached, cacheKnownInput)
 				}
 				var series, breakdown int64
 				at := origin
