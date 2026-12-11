@@ -1,0 +1,84 @@
+package postgres_test
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
+)
+
+func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
+	store := openTestStore(t, os.Getenv("LLMGW_POSTGRES_TEST_DSN"))
+	ctx := t.Context()
+	end := time.Date(2026, 11, 5, 15, 13, 7, 123456000, time.UTC)
+	widths := []time.Duration{time.Hour, 24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour, 90 * 24 * time.Hour}
+	boundaries := []time.Time{end, end.Truncate(24 * time.Hour)}
+	for _, width := range widths {
+		boundaries = append(boundaries, end.Add(-width))
+	}
+	var records []analytics.RequestRecord
+	input, output, cache := int64(10), int64(2), int64(4)
+	for i, at := range boundaries {
+		records = append(records,
+			postgresAnalyticsRecord(fmt.Sprintf("%d-a", i), at.Add(-time.Microsecond), 1, "Client", 2, "Model", &input, &output, nil),
+			postgresAnalyticsRecord(fmt.Sprintf("%d-b", i), at, 1, "Client", 2, "Model", &input, &output, &cache),
+			postgresAnalyticsRecord(fmt.Sprintf("%d-c", i), at.Add(time.Microsecond), 1, "Client", 3, "Other", nil, nil, nil),
+			postgresAnalyticsRecord(fmt.Sprintf("%d-d", i), at.Add(2*time.Microsecond), 4, "Other", 2, "Model", nil, nil, nil))
+	}
+	if err := store.InsertUsageBatch(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+	client, model, metered, unmetered := int64(1), int64(2), true, false
+	filters := []analytics.Filter{
+		{}, {ClientID: &client}, {ModelPoolID: &model}, {UsageAvailable: &metered},
+		{UsageAvailable: &unmetered}, {ClientID: &client, ModelPoolID: &model, UsageAvailable: &metered},
+	}
+	for _, width := range widths {
+		for i, filter := range filters {
+			t.Run(fmt.Sprintf("%s/filter-%d", width, i), func(t *testing.T) {
+				filter.From, filter.To = end.Add(-width), end
+				var count, measured, tokens, generated, cached int64
+				for _, r := range records {
+					if r.OccurredAt.Before(filter.From) || !r.OccurredAt.Before(filter.To) ||
+						(filter.ClientID != nil && r.ClientID != *filter.ClientID) ||
+						(filter.ModelPoolID != nil && r.ModelPoolID != *filter.ModelPoolID) ||
+						(filter.UsageAvailable != nil && r.UsageAvailable != *filter.UsageAvailable) {
+						continue
+					}
+					count++
+					if r.UsageAvailable {
+						measured++
+						tokens += *r.InputTokens
+						generated += *r.OutputTokens
+					}
+					if r.CacheReadTokens != nil {
+						cached += *r.CacheReadTokens
+					}
+				}
+				got, page, err := store.AnalyticsDashboard(ctx, filter, 100, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := got.Summary
+				if s.RequestCount != count || s.MeteredRequestCount != measured || s.InputTokens != tokens || s.OutputTokens != generated || page.Total != count {
+					t.Fatalf("summary=%+v details=%d, want count=%d metered=%d input=%d output=%d", s, page.Total, count, measured, tokens, generated)
+				}
+				if (cached == 0 && s.CacheReadTokens != nil) || (cached > 0 && (s.CacheReadTokens == nil || *s.CacheReadTokens != cached)) {
+					t.Fatalf("cache=%v, want %d reported tokens or nil for unknown", s.CacheReadTokens, cached)
+				}
+				var series, breakdown int64
+				for _, point := range got.Series {
+					series += point.RequestCount
+				}
+				for _, row := range got.Breakdown {
+					breakdown += row.RequestCount
+				}
+				if series != count || breakdown != count {
+					t.Fatalf("series=%d and breakdown=%d, want %d requests", series, breakdown, count)
+				}
+			})
+		}
+	}
+}
