@@ -258,7 +258,7 @@ func queryAnalyticsSeries(ctx context.Context, q pgQuerier, f analytics.Filter, 
 	widthSeconds := analyticsBucketWidthSeconds(f.From, f.To)
 	arguments = append(append([]any(nil), arguments...), widthSeconds)
 	widthArg := len(arguments)
-	bucket := fmt.Sprintf(`$1::timestamptz + floor(extract(epoch FROM (occurred_at-$1::timestamptz))/$%d::numeric)::bigint*$%d::bigint*interval '1 second'`, widthArg, widthArg)
+	bucket := fmt.Sprintf(`date_bin($%d::bigint * interval '1 second', occurred_at, $1::timestamptz)`, widthArg)
 	rows, err := q.Query(ctx, `SELECT `+bucket+` AS bucket_start,
 		COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
 		SUM(cache_read_tokens),SUM(CASE WHEN cache_read_tokens IS NOT NULL THEN input_tokens END)
