@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,7 +65,7 @@ func resetDatabase(t *testing.T, store *pgstore.Store) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := store.ConfigPool().Exec(ctx, `TRUNCATE TABLE tokenization_leases,tokenization_operations,tokenization_rate_state,tokenization_client_scopes,tokenization_backend_scopes,backend_circuit_active_failures,backend_circuit_failures,backend_circuit_failure_receipts,backend_circuit_probes,backend_circuit_state,coordination_rate_state,request_leases,admission_operations,coordination_replicas,client_admission_scopes,pool_admission_scopes,usage_requests,client_model_access,api_keys,backends,clients,model_pools RESTART IDENTITY CASCADE; UPDATE config_meta SET revision=0 WHERE singleton=1`)
+	_, err := store.ConfigPool().Exec(ctx, `TRUNCATE TABLE tokenization_leases,tokenization_operations,tokenization_rate_state,tokenization_client_scopes,tokenization_backend_scopes,backend_circuit_active_failures,backend_circuit_failures,backend_circuit_failure_receipts,backend_circuit_probes,backend_circuit_state,coordination_rate_state,request_leases,admission_operations,coordination_replicas,client_admission_scopes,pool_admission_scopes,usage_detail_retention,usage_daily,usage_clients,usage_models,usage_requests,client_model_access,api_keys,backends,clients,model_pools RESTART IDENTITY CASCADE; UPDATE config_meta SET revision=0 WHERE singleton=1`)
 	if err != nil {
 		t.Fatalf("reset dedicated PostgreSQL test database: %v", err)
 	}
@@ -1064,17 +1065,78 @@ func TestPostgresConfigNotificationReloadsCommittedRevision(t *testing.T) {
 	}
 }
 
+type retentionProbe struct {
+	*pgstore.Store
+	calls     []time.Time
+	deadlines []time.Time
+}
+
+func (s *retentionProbe) DeleteUsageBefore(ctx context.Context, _ time.Time) (int64, error) {
+	deadline, _ := ctx.Deadline()
+	s.calls = append(s.calls, time.Now())
+	s.deadlines = append(s.deadlines, deadline)
+	switch len(s.calls) {
+	case 1:
+		return 50_000, nil
+	case 2:
+		return 1, nil
+	default:
+		return 0, nil
+	}
+}
+
+func TestPostgresAnalyticsRetentionBudgetAndPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &retentionProbe{}
+		start := time.Now()
+		recorder := analytics.NewRecorder(store, time.Hour, nil, nil)
+		synctest.Wait()
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if err := recorder.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.calls) != 2 || store.calls[1].Sub(store.calls[0]) != 100*time.Millisecond {
+			t.Fatalf("cleanup calls = %v, want two calls 100 ms apart", store.calls)
+		}
+		for _, deadline := range store.deadlines {
+			if deadline.Sub(start) != 2*time.Minute {
+				t.Fatalf("cleanup deadline = %v from start, want 2m", deadline.Sub(start))
+			}
+		}
+	})
+}
+
+func TestPostgresAnalyticsRetentionCancelsPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &retentionProbe{}
+		recorder := analytics.NewRecorder(store, time.Hour, nil, nil)
+		synctest.Wait()
+		start := time.Now()
+		if err := recorder.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.calls) != 1 || time.Since(start) != 0 {
+			t.Fatalf("shutdown took %v, cleanup calls = %d", time.Since(start), len(store.calls))
+		}
+	})
+}
+
 func TestPostgresAnalyticsRetentionDrainsMultipleBatches(t *testing.T) {
 	store := openTestStore(t, os.Getenv("LLMGW_POSTGRES_TEST_DSN"))
 	ctx := context.Background()
 	_, err := store.AnalyticsPool().Exec(ctx, `INSERT INTO usage_requests(occurred_at,request_id,client_id,client_name,model_pool_id,model_name,backend_name,http_status,duration_ms,retry_count,disconnected,usage_available)
-		SELECT clock_timestamp()-interval '2 hours','retention-'||g::text,1,'client',1,'model','backend',200,1,0,false,false FROM generate_series(1,1001) g`)
+		SELECT now()-interval '2 hours','retention-'||g::text,1,'client',1,'model','backend',200,1,0,false,false FROM generate_series(1,100001) g`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	deleted, err := store.DeleteUsageBefore(ctx, time.Now().Add(-time.Hour))
+	if err != nil || deleted != 50_000 {
+		t.Fatalf("first cleanup batch = %d, err = %v, want 50000", deleted, err)
+	}
 	recorder := analytics.NewRecorder(store, time.Hour, nil, nil)
-	count := 1001
-	deadline := time.Now().Add(time.Second)
+	count := 50_001
+	deadline := time.Now().Add(10 * time.Second)
 	for count > 0 && time.Now().Before(deadline) {
 		if err = store.AnalyticsPool().QueryRow(ctx, "SELECT count(*) FROM usage_requests").Scan(&count); err != nil {
 			t.Fatal(err)

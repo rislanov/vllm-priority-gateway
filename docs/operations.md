@@ -125,7 +125,11 @@ The Analytics page provides UTC presets and exact ranges, client/model/usage fil
 
 Analytics is metadata-only. It stores timestamps, generated request IDs, configured client/model/backend identifiers, HTTP status, duration, TTFT, retry/disconnect fields, and nullable token counts. It does **not** store prompts, messages, generated text, request or response bodies, authorization headers, or API-key secrets.
 
-`LLMGW_ANALYTICS_RETENTION` defaults to `2160h` (90 days). Set it to `0` to disable automatic deletion. Size the state volume for request rate times retention. Deletes do not necessarily shrink SQLite immediately, and WAL files can grow until a checkpoint, so monitor both `llmgw.db` and `llmgw.db-wal` and preserve free-space headroom.
+`LLMGW_ANALYTICS_RETENTION` controls how long completed request details are kept. The default is `720h` (30 days) on PostgreSQL and `2160h` (90 days) on SQLite. Set it to `0` to disable automatic deletion. Apply a new retention setting by restarting the gateway. Increasing retention applies to details still on disk and future requests. PostgreSQL records the time boundary of deleted details.
+
+On PostgreSQL the collector runs in the background at startup and hourly. Each pass has a two-minute budget and deletes up to 50,000 expired rows per transaction with a 100 ms pause after a full batch. Later passes continue any remaining work. PostgreSQL keeps daily totals and the last observed client and model names indefinitely. Request lists and CSV exports follow the detailed retention window. Historical summaries show their effective UTC dates when a partial archived day must be included in full. Use the `effectiveFrom`, `effectiveTo`, and `detailsFrom` fields of the analytics JSON response to distinguish these boundaries.
+
+Size storage for request rate times retention. SQLite deletes can leave reusable space in the database, and its WAL can grow until a checkpoint. Monitor both `llmgw.db` and `llmgw.db-wal`.
 
 Cache-read tokens are a subset of input tokens. Missing cache detail means the upstream did not report it; it is unknown, not zero. Cache totals and hit ratios therefore use only the cache-known subset.
 

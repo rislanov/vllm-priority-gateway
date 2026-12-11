@@ -65,6 +65,7 @@
 
 <section aria-labelledby="analytics-summary-title">
   <h2 id="analytics-summary-title">Summary</h2>
+  {{if .Analytics.Dataset.EffectiveFrom}}<p class="section-copy">Historical totals use whole UTC days where only daily data is available. Report interval: {{.Analytics.SeriesFrom}} to {{.Analytics.SeriesTo}} (end exclusive).</p>{{end}}
   <div class="analytics-summary">
     <article><span>Requests</span><strong class="mono">{{integer .Analytics.Dataset.Summary.RequestCount}}</strong><small>All requests matching the active filters.</small></article>
     <article><span>Usage coverage</span><strong class="mono">{{ratio .Analytics.Dataset.Summary.UsageCoverage}}</strong><small>{{integer .Analytics.Dataset.Summary.MeteredRequestCount}} of {{integer .Analytics.Dataset.Summary.RequestCount}} requests have token usage.</small></article>
@@ -89,7 +90,7 @@
       </div>
       <details class="chart-fallback">
         <summary>View request volume data</summary>
-        <div class="table-wrap"><table><caption>Request volume data</caption><thead><tr><th>Bucket (<span data-analytics-timezone>UTC</span>)</th><th>Requests</th></tr></thead><tbody data-analytics-series data-range-from="{{.Analytics.FromCanonical}}" data-range-to="{{.Analytics.ToCanonical}}">
+        <div class="table-wrap"><table><caption>Request volume data</caption><thead><tr><th>Bucket (<span data-analytics-timezone>UTC</span>)</th><th>Requests</th></tr></thead><tbody data-analytics-series data-range-from="{{.Analytics.SeriesFrom}}" data-range-to="{{.Analytics.SeriesTo}}">
           {{range .Analytics.Dataset.Series}}
             {{if and .CacheReadTokens .CacheHitRatio}}
               <tr data-analytics-point data-bucket-start="{{canonicalTime .BucketStart}}" data-request-count="{{.RequestCount}}" data-input-tokens="{{.InputTokens}}" data-output-tokens="{{.OutputTokens}}" data-cache-read-tokens="{{.CacheReadTokens}}" data-cache-hit-ratio="{{.CacheHitRatio}}">
@@ -163,6 +164,7 @@
 </section>
 
 <section class="analytics-section" aria-labelledby="requests-title">
+  {{if .Analytics.DetailsClipped}}<p class="section-copy">The request list and CSV include details from {{canonicalTime .Analytics.Dataset.DetailsFrom}} onward within the selected range.</p>{{end}}
   <div class="section-heading">
     <div><h2 id="requests-title">Request detail</h2><p>Operational timestamps are precise <span data-analytics-timezone>UTC</span>; token fields are em dashes when usage was not reported.</p></div>
     {{if .Analytics.Requests.Requests}}<p class="page-count">Showing {{integer .Analytics.FirstRequest}}–{{integer .Analytics.LastRequest}} of {{integer .Analytics.Requests.Total}}</p>{{end}}

@@ -73,6 +73,9 @@ func TestLoadAcceptsCompletePostgresProfile(t *testing.T) {
 	if cfg.DatabaseDriver != "postgres" || cfg.PostgresConfigMaxConns != 4 || cfg.PostgresAnalyticsMaxConns != 4 || cfg.PostgresCoordinationMaxConns != 16 {
 		t.Fatalf("PostgreSQL profile = %+v", cfg)
 	}
+	if cfg.AnalyticsRetention != 720*time.Hour {
+		t.Fatalf("PostgreSQL analytics retention = %s, want 720h", cfg.AnalyticsRetention)
+	}
 }
 
 func TestLoadAllowsMigrationURLToUseSessionQueryMode(t *testing.T) {

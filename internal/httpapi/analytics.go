@@ -44,7 +44,13 @@ type AnalyticsQuery struct {
 // ParseAnalyticsQuery applies the admin service's clock and the common analytics
 // filtering and pagination rules.
 func (s *AdminService) ParseAnalyticsQuery(values url.Values) (AnalyticsQuery, error) {
-	return parseAnalyticsQuery(values, s.now().UTC())
+	now := s.now().UTC()
+	query, err := parseAnalyticsQuery(values, now)
+	if err == nil && s.analyticsRetention > 0 {
+		cutoff := now.Add(-s.analyticsRetention)
+		query.Filter.DetailsFrom = &cutoff
+	}
+	return query, err
 }
 
 // Analytics returns the aggregate dataset for a validated filter.

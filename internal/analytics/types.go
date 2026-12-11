@@ -34,11 +34,12 @@ type RequestRecord struct {
 }
 
 type Filter struct {
-	From           time.Time `json:"from"`
-	To             time.Time `json:"to"`
-	ClientID       *int64    `json:"clientId"`
-	ModelPoolID    *int64    `json:"modelPoolId"`
-	UsageAvailable *bool     `json:"usageAvailable"`
+	From           time.Time  `json:"from"`
+	To             time.Time  `json:"to"`
+	ClientID       *int64     `json:"clientId"`
+	ModelPoolID    *int64     `json:"modelPoolId"`
+	UsageAvailable *bool      `json:"usageAvailable"`
+	DetailsFrom    *time.Time `json:"-"`
 }
 
 type Summary struct {
@@ -88,9 +89,12 @@ type Dimension struct {
 }
 
 type Dataset struct {
-	Summary   Summary        `json:"summary"`
-	Series    []SeriesPoint  `json:"series"`
-	Breakdown []BreakdownRow `json:"breakdown"`
-	Clients   []Dimension    `json:"clients"`
-	Models    []Dimension    `json:"models"`
+	Summary       Summary        `json:"summary"`
+	Series        []SeriesPoint  `json:"series"`
+	Breakdown     []BreakdownRow `json:"breakdown"`
+	Clients       []Dimension    `json:"clients"`
+	Models        []Dimension    `json:"models"`
+	EffectiveFrom *time.Time     `json:"effectiveFrom,omitempty"`
+	EffectiveTo   *time.Time     `json:"effectiveTo,omitempty"`
+	DetailsFrom   *time.Time     `json:"detailsFrom,omitempty"`
 }

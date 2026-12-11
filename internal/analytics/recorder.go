@@ -16,8 +16,15 @@ const (
 	recorderFlushInterval  = 250 * time.Millisecond
 	recorderWriteTimeout   = 5 * time.Second
 	retentionCheckInterval = time.Hour
-	retentionCleanupBudget = 5 * time.Second
 )
+
+// RetentionPolicy describes the limits for one store's cleanup pass.
+// A zero BatchSize means only an empty result signals completion.
+type RetentionPolicy struct {
+	BatchSize int64
+	Budget    time.Duration
+	Pause     time.Duration
+}
 
 // RecordStore is the recorder's narrow durable-storage dependency.
 type RecordStore interface {
@@ -371,10 +378,14 @@ func (r *Recorder) flush(records []RequestRecord) {
 }
 
 func (r *Recorder) cleanup(at time.Time) {
+	policy := RetentionPolicy{Budget: 5 * time.Second}
+	if store, ok := r.store.(interface{ UsageRetentionPolicy() RetentionPolicy }); ok {
+		policy = store.UsageRetentionPolicy()
+	}
 	cutoff := at.Add(-r.retention).UTC()
-	ctx, cancel := context.WithTimeout(r.ctx, retentionCleanupBudget)
+	ctx, cancel := context.WithTimeout(r.ctx, policy.Budget)
 	defer cancel()
-	for {
+	for ctx.Err() == nil {
 		deleted, err := r.store.DeleteUsageBefore(ctx, cutoff)
 		if err != nil {
 			r.cleanupHealthy.Store(false)
@@ -384,17 +395,18 @@ func (r *Recorder) cleanup(at time.Time) {
 			return
 		}
 		r.cleanupHealthy.Store(true)
-		if deleted == 0 {
+		if deleted == 0 || deleted < policy.BatchSize {
 			return
 		}
-		select {
-		case <-ctx.Done():
-			if r.ctx.Err() == nil {
-				r.logger.Warn("usage retention cleanup time budget exhausted", "cutoff", cutoff, "budget", retentionCleanupBudget)
+		if policy.Pause > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(policy.Pause):
 			}
-			return
-		default:
 		}
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		r.logger.Warn("usage retention cleanup time budget exhausted", "cutoff", cutoff, "budget", policy.Budget)
 	}
 }
 

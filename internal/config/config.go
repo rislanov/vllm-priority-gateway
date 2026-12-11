@@ -94,6 +94,9 @@ func Load(lookup LookupFunc) (Config, error) {
 	if err := cfg.loadCoordination(lookup); err != nil {
 		return Config{}, err
 	}
+	if cfg.DatabaseDriver == "postgres" {
+		cfg.AnalyticsRetention = 720 * time.Hour
+	}
 	if err := cfg.loadHealth(lookup); err != nil {
 		return Config{}, err
 	}
