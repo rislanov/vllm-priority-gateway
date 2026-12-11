@@ -8,6 +8,21 @@ import (
 	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
 )
 
+func TestPostgresAnalyticsCleanupRoundsCutoffUpToMicrosecond(t *testing.T) {
+	store := openTestStore(t, os.Getenv("LLMGW_POSTGRES_TEST_DSN"))
+	at := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	records := []analytics.RequestRecord{
+		postgresAnalyticsRecord("expired", at, 1, "Client", 2, "Model", nil, nil, nil),
+		postgresAnalyticsRecord("fresh", at.Add(time.Microsecond), 1, "Client", 2, "Model", nil, nil, nil),
+	}
+	if err := store.InsertUsageBatch(t.Context(), records); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.DeleteUsageBefore(t.Context(), at.Add(time.Nanosecond)); err != nil || n != 1 {
+		t.Fatalf("deleted=%d, err=%v, want one expired row", n, err)
+	}
+}
+
 func TestPostgresAnalyticsRollupReads(t *testing.T) {
 	store := openTestStore(t, os.Getenv("LLMGW_POSTGRES_TEST_DSN"))
 	ctx := t.Context()

@@ -82,12 +82,6 @@ func TestPostgresAnalyticsRollupRetention(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Use a fixed time for the collector's cutoff operation and for all HTTP requests.
-			if test.retention > 0 {
-				if _, err := store.DeleteUsageBefore(t.Context(), now.Add(-test.retention)); err != nil {
-					t.Fatal(err)
-				}
-			}
 			handler := analyticsTestHandler(t, store, now, test.retention)
 			get := func(path string) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(http.MethodGet, path, nil)
@@ -99,11 +93,23 @@ func TestPostgresAnalyticsRollupRetention(t *testing.T) {
 				}
 				return response
 			}
+			var page analytics.RequestPage
+			if err := json.Unmarshal(get("/admin/api/analytics/requests?range=90d").Body.Bytes(), &page); err != nil || page.Total != int64(test.details) {
+				t.Fatalf("page before physical cleanup = %+v, err=%v", page, err)
+			}
+			linesBefore, err := csv.NewReader(get("/admin/api/analytics/export.csv?range=90d").Body).ReadAll()
+			if err != nil || len(linesBefore) != 1+test.details {
+				t.Fatalf("CSV before physical cleanup has %d lines, err=%v", len(linesBefore), err)
+			}
+			if test.retention > 0 {
+				if _, err := store.DeleteUsageBefore(t.Context(), now.Add(-test.retention)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var dataset analytics.Dataset
 			if err := json.Unmarshal(get("/admin/api/analytics?range=90d").Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 3 {
 				t.Fatalf("history = %+v, err=%v", dataset.Summary, err)
 			}
-			var page analytics.RequestPage
 			if err := json.Unmarshal(get("/admin/api/analytics/requests?range=90d").Body.Bytes(), &page); err != nil || page.Total != int64(test.details) {
 				t.Fatalf("page = %+v, err=%v", page, err)
 			}
@@ -119,16 +125,35 @@ func TestPostgresAnalyticsRollupRetention(t *testing.T) {
 			if test.retention == 720*time.Hour && (page.Requests[1].RequestID != "boundary" || !strings.Contains(html, "2026-11-01T12:00:00Z")) {
 				t.Fatalf("cutoff row or timestamp missing: %+v", page)
 			}
+			if test.retention == 720*time.Hour {
+				handler = analyticsTestHandler(t, store, now.Add(time.Nanosecond), test.retention)
+				html := get("/admin/analytics?range=30d").Body.String()
+				if strings.Contains(html, "The request list and CSV include details from") {
+					t.Fatal("a range starting exactly at the retention cutoff was reported as clipped")
+				}
+			}
 
 			// A larger retention setting after cleanup does not restore dropped rows.
 			if test.retention == 48*time.Hour {
-				after := analyticsTestHandler(t, store, now, 1440*time.Hour)
-				req := httptest.NewRequest("GET", "/admin/api/analytics?from=2026-11-01T12:00:00Z&to=2026-11-01T12:00:01Z", nil)
-				req.SetBasicAuth(analyticsBenchUser, analyticsBenchPassword)
-				res := httptest.NewRecorder()
-				after.ServeHTTP(res, req)
-				if err := json.Unmarshal(res.Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 3 || dataset.EffectiveFrom == nil {
-					t.Fatalf("after increasing retention: status=%d history=%+v err=%v", res.Code, dataset.Summary, err)
+				late := postgresAnalyticsRecord("received-late", cutoff, 1, "Client", 2, "Model", nil, nil, nil)
+				if err := store.InsertUsageBatch(t.Context(), []analytics.RequestRecord{late}); err != nil {
+					t.Fatal(err)
+				}
+				handler = analyticsTestHandler(t, store, now, 1440*time.Hour)
+				window := "?from=2026-11-01T12:00:00Z&to=2026-11-01T12:00:01Z"
+				if err := json.Unmarshal(get("/admin/api/analytics"+window).Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 4 || dataset.EffectiveFrom == nil {
+					t.Fatalf("historical summary after increasing retention = %+v err=%v", dataset.Summary, err)
+				}
+				if err := json.Unmarshal(get("/admin/api/analytics/requests"+window).Body.Bytes(), &page); err != nil || page.Total != 1 || page.Requests[0].RequestID != late.RequestID {
+					t.Fatalf("details after increasing retention = %+v err=%v", page, err)
+				}
+				html := get("/admin/analytics" + window).Body.String()
+				if !strings.Contains(html, "Showing 1–1 of 1") {
+					t.Fatal("dashboard must show one of one available detail rows")
+				}
+				handler = analyticsTestHandler(t, store, now, 0)
+				if err := json.Unmarshal(get("/admin/api/analytics?from=2020-01-01T00:00:00Z&to=9999-12-31T23:59:59.999999999Z").Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 4 || dataset.EffectiveTo == nil {
+					t.Fatalf("extreme historical summary = %+v and end %v, err=%v", dataset.Summary, dataset.EffectiveTo, err)
 				}
 			}
 		})

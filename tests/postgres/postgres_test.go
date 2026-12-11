@@ -1067,14 +1067,19 @@ func TestPostgresConfigNotificationReloadsCommittedRevision(t *testing.T) {
 
 type retentionProbe struct {
 	*pgstore.Store
-	calls     []time.Time
-	deadlines []time.Time
+	calls         []time.Time
+	deadlines     []time.Time
+	waitForBudget bool
 }
 
 func (s *retentionProbe) DeleteUsageBefore(ctx context.Context, _ time.Time) (int64, error) {
 	deadline, _ := ctx.Deadline()
 	s.calls = append(s.calls, time.Now())
 	s.deadlines = append(s.deadlines, deadline)
+	if s.waitForBudget {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
 	switch len(s.calls) {
 	case 1:
 		return 50_000, nil
@@ -1083,6 +1088,21 @@ func (s *retentionProbe) DeleteUsageBefore(ctx context.Context, _ time.Time) (in
 	default:
 		return 0, nil
 	}
+}
+
+func TestPostgresAnalyticsRetentionBudgetExpiryPreservesHealth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &retentionProbe{waitForBudget: true}
+		recorder := analytics.NewRecorder(store, time.Hour, nil, nil)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if !recorder.Healthy() {
+			t.Error("reaching the cleanup budget must not mark the recorder unhealthy")
+		}
+		if err := recorder.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPostgresAnalyticsRetentionBudgetAndPause(t *testing.T) {

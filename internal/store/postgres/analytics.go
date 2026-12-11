@@ -75,7 +75,7 @@ func (s *Store) DeleteUsageBefore(ctx context.Context, cutoff time.Time) (int64,
 		SELECT true, max(occurred_at) + interval '1 microsecond' FROM removed HAVING count(*) > 0
 		ON CONFLICT (singleton) DO UPDATE SET details_from = greatest(usage_detail_retention.details_from, excluded.details_from)
 	)
-	SELECT count(*) FROM removed`, cutoff.UTC(), s.UsageRetentionPolicy().BatchSize).Scan(&deleted)
+	SELECT count(*) FROM removed`, postgresTimestampCeiling(cutoff), s.UsageRetentionPolicy().BatchSize).Scan(&deleted)
 	if err != nil {
 		return 0, errors.New("delete PostgreSQL usage retention batch")
 	}
@@ -136,11 +136,11 @@ func (s *Store) Analytics(ctx context.Context, f analytics.Filter) (analytics.Da
 		return analytics.Dataset{}, err
 	}
 	defer tx.Rollback(ctx)
-	f.DetailsFrom, err = analyticsDetailFrom(ctx, tx, f.DetailsFrom)
+	archiveFrom, err := analyticsArchiveFrom(ctx, tx, f.DetailsFrom)
 	if err != nil {
 		return analytics.Dataset{}, err
 	}
-	out, err := analyticsDataset(ctx, tx, f)
+	out, err := analyticsDataset(ctx, tx, f, archiveFrom)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -153,23 +153,28 @@ func (s *Store) AnalyticsDashboard(ctx context.Context, f analytics.Filter, limi
 		return analytics.Dataset{}, analytics.RequestPage{}, err
 	}
 	defer tx.Rollback(ctx)
-	f.DetailsFrom, err = analyticsDetailFrom(ctx, tx, f.DetailsFrom)
+	archiveFrom, err := analyticsArchiveFrom(ctx, tx, f.DetailsFrom)
 	if err != nil {
 		return analytics.Dataset{}, analytics.RequestPage{}, err
 	}
-	d, err := analyticsDataset(ctx, tx, f)
+	d, err := analyticsDataset(ctx, tx, f, archiveFrom)
 	if err != nil {
 		return d, analytics.RequestPage{}, err
 	}
 	details := detailFilter(f)
 	total := d.Summary.RequestCount
-	if !details.From.Equal(f.From) {
+	var pageTotal *int64
+	switch {
+	case d.EffectiveFrom == nil:
+		pageTotal = &total
+	case archiveFrom != nil && !details.From.Before(*archiveFrom):
 		total, err = countAvailableDetails(ctx, tx, details)
 		if err != nil {
 			return d, analytics.RequestPage{}, err
 		}
+		pageTotal = &total
 	}
-	p, err := usagePage(ctx, tx, details, limit, offset, &total)
+	p, err := usagePage(ctx, tx, details, limit, offset, pageTotal)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -182,10 +187,6 @@ func (s *Store) UsageRequests(ctx context.Context, f analytics.Filter, limit, of
 		return analytics.RequestPage{}, err
 	}
 	defer tx.Rollback(ctx)
-	f.DetailsFrom, err = analyticsDetailFrom(ctx, tx, f.DetailsFrom)
-	if err != nil {
-		return analytics.RequestPage{}, err
-	}
 	page, err := usagePage(ctx, tx, detailFilter(f), limit, offset, nil)
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -225,10 +226,6 @@ func (s *Store) StreamUsageRequests(ctx context.Context, f analytics.Filter, yie
 		return err
 	}
 	defer tx.Rollback(ctx)
-	f.DetailsFrom, err = analyticsDetailFrom(ctx, tx, f.DetailsFrom)
-	if err != nil {
-		return err
-	}
 	f = detailFilter(f)
 	if !f.From.Before(f.To) {
 		return tx.Commit(ctx)

@@ -57,21 +57,21 @@ PostgreSQL applies these maxima to every row. SQLite migration version 4 preserv
 
 ## Database, migration, and security ownership
 
+Use PostgreSQL 16 or newer. Give the migration identity schema ownership and migration DDL privileges; give the runtime identity only the DML, sequence, `LISTEN`, and notification permissions required by the created schema. Do not put credentials in logs or metrics. Restrict both roles by network policy, require server verification, rotate credentials through the deployment secret mechanism, and monitor all three connection pools.
+
+Startup applies embedded, forward-only migrations under the PostgreSQL migration driver's advisory lock. `ErrNoChange` is success. A dirty migration, lock failure, unsupported server, or schema newer than the binary prevents the listener from binding. Production never runs `Down` automatically.
+
+Configuration writes commit with `synchronous_commit=on`, increment one global revision, and notify `llmgw_config_changed`. Notifications are hints: each replica also polls with jitter and checks immediately after reconnect. Older snapshots are discarded. Admission compares the request's snapshot revision and API-key identity with PostgreSQL; a stale result forces one synchronous full reauthentication, authorization, policy-resolution, and admission retry.
+
 ### Analytics schema 8 upgrade
 
-This schema change requires the stop/start upgrade path. Schedule it as a database compatibility transition under the [coordination policy](coordination-compatibility.md#migration-boundary).
+This schema change requires the stop/start upgrade path. For a release from v0.7.0, use a major-version transition or establish a staged compatibility path under the [coordination policy](coordination-compatibility.md#migration-boundary).
 
 1. Drain and stop the existing gateways. Take the normal database backup before applying the release.
 2. Start one upgraded gateway. Its embedded migration builds daily totals and name catalogs from all available request history. Allow extra time for the one-time scan. Check migration version 8, readiness, and an authenticated analytics page before enabling traffic and starting the other replicas.
 3. Verify the runtime role has read and write access to `usage_daily`, `usage_clients`, `usage_models`, and `usage_detail_retention`. Check `LLMGW_ANALYTICS_RETENTION` on every replica. An explicitly configured value such as `2160h` continues to apply.
 
 The collector starts once the migration succeeds. The old binary expects its embedded migration version at startup. A manual downgrade to version 7 drops the daily totals, catalogs, and retention boundary. Once detail cleanup has run, preserve the archived totals before downgrading. Restoring a backup also restores the database state at its snapshot time.
-
-Use PostgreSQL 16 or newer. Give the migration identity schema ownership and migration DDL privileges; give the runtime identity only the DML, sequence, `LISTEN`, and notification permissions required by the created schema. Do not put credentials in logs or metrics. Restrict both roles by network policy, require server verification, rotate credentials through the deployment secret mechanism, and monitor all three connection pools.
-
-Startup applies embedded, forward-only migrations under the PostgreSQL migration driver's advisory lock. `ErrNoChange` is success. A dirty migration, lock failure, unsupported server, or schema newer than the binary prevents the listener from binding. Production never runs `Down` automatically.
-
-Configuration writes commit with `synchronous_commit=on`, increment one global revision, and notify `llmgw_config_changed`. Notifications are hints: each replica also polls with jitter and checks immediately after reconnect. Older snapshots are discarded. Admission compares the request's snapshot revision and API-key identity with PostgreSQL; a stale result forces one synchronous full reauthentication, authorization, policy-resolution, and admission retry.
 
 ### Priority reserve upgrade
 

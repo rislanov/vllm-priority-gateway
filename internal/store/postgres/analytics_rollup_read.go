@@ -12,7 +12,7 @@ import (
 
 const usageDay = 24 * time.Hour
 
-func analyticsDetailFrom(ctx context.Context, q pgQuerier, configured *time.Time) (*time.Time, error) {
+func analyticsArchiveFrom(ctx context.Context, q pgQuerier, configured *time.Time) (*time.Time, error) {
 	var removed *time.Time
 	err := q.QueryRow(ctx, "SELECT (SELECT details_from FROM usage_detail_retention WHERE singleton)").Scan(&removed)
 	if err != nil {
@@ -191,18 +191,27 @@ func queryUsageGroups(ctx context.Context, q pgQuerier, f analytics.Filter, dail
 	return rows.Err()
 }
 
-func analyticsDataset(ctx context.Context, q pgQuerier, f analytics.Filter) (analytics.Dataset, error) {
-	out := analytics.Dataset{Series: []analytics.SeriesPoint{}, Breakdown: []analytics.BreakdownRow{}, Clients: []analytics.Dimension{}, Models: []analytics.Dimension{}, DetailsFrom: f.DetailsFrom}
+func analyticsDataset(ctx context.Context, q pgQuerier, f analytics.Filter, archiveFrom *time.Time) (analytics.Dataset, error) {
+	out := analytics.Dataset{
+		Series: []analytics.SeriesPoint{}, Breakdown: []analytics.BreakdownRow{}, Clients: []analytics.Dimension{}, Models: []analytics.Dimension{},
+		DetailsFrom: f.DetailsFrom, DetailsClipped: f.DetailsFrom != nil && f.From.Before(*f.DetailsFrom),
+	}
 	if !f.From.Before(f.To) {
 		return out, nil
 	}
-	archived := f.DetailsFrom != nil && f.From.Before(*f.DetailsFrom)
+	archived := archiveFrom != nil && f.From.Before(*archiveFrom)
 	if archived {
 		f.From = dayStart(f.From)
-		if dayStart(f.To).Before(*f.DetailsFrom) {
+		if dayStart(f.To).Before(*archiveFrom) {
 			f.To = followingDay(f.To)
 		}
 		out.EffectiveFrom, out.EffectiveTo = &f.From, &f.To
+		// The PostgreSQL microsecond ceiling can round the largest RFC3339
+		// timestamp into year 10000. The largest representable endpoint
+		// still selects the same rows on the wire.
+		if f.To.Year() == 10000 {
+			out.EffectiveTo = ptr(time.Date(9999, 12, 31, 23, 59, 59, 999_999_999, time.UTC))
+		}
 	}
 
 	var totals usageTotals

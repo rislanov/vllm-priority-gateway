@@ -263,7 +263,7 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		page.SeriesFrom = dataset.EffectiveFrom.UTC().Format(time.RFC3339Nano)
 		page.SeriesTo = dataset.EffectiveTo.UTC().Format(time.RFC3339Nano)
 	}
-	page.DetailsClipped = dataset.DetailsFrom != nil && query.Filter.From.Before(*dataset.DetailsFrom)
+	page.DetailsClipped = dataset.DetailsClipped
 	if query.Filter.ClientID != nil {
 		page.ClientID = strconv.FormatInt(*query.Filter.ClientID, 10)
 	}

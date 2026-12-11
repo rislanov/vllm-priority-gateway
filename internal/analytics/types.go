@@ -89,12 +89,13 @@ type Dimension struct {
 }
 
 type Dataset struct {
-	Summary       Summary        `json:"summary"`
-	Series        []SeriesPoint  `json:"series"`
-	Breakdown     []BreakdownRow `json:"breakdown"`
-	Clients       []Dimension    `json:"clients"`
-	Models        []Dimension    `json:"models"`
-	EffectiveFrom *time.Time     `json:"effectiveFrom,omitempty"`
-	EffectiveTo   *time.Time     `json:"effectiveTo,omitempty"`
-	DetailsFrom   *time.Time     `json:"detailsFrom,omitempty"`
+	Summary        Summary        `json:"summary"`
+	Series         []SeriesPoint  `json:"series"`
+	Breakdown      []BreakdownRow `json:"breakdown"`
+	Clients        []Dimension    `json:"clients"`
+	Models         []Dimension    `json:"models"`
+	EffectiveFrom  *time.Time     `json:"effectiveFrom,omitempty"`
+	EffectiveTo    *time.Time     `json:"effectiveTo,omitempty"`
+	DetailsFrom    *time.Time     `json:"detailsFrom,omitempty"`
+	DetailsClipped bool           `json:"-"`
 }

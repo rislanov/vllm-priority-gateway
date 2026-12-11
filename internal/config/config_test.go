@@ -133,28 +133,36 @@ func TestLoadAnalyticsRetention(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "positive custom duration", value: "720h", want: 720 * time.Hour},
+		{name: "shorter retention", value: "48h", want: 48 * time.Hour},
+		{name: "longer retention", value: "1440h", want: 1440 * time.Hour},
 		{name: "disabled at zero", value: "0", want: 0},
 		{name: "malformed", value: "ninety days", wantErr: true},
 		{name: "negative", value: "-1h", wantErr: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			env := validEnvironment()
-			env["LLMGW_ANALYTICS_RETENTION"] = tt.value
-			cfg, err := config.Load(lookup(env))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("Load() accepted analytics retention %q", tt.value)
+	for _, driver := range []string{"sqlite", "postgres"} {
+		for _, tt := range tests {
+			t.Run(driver+"/"+tt.name, func(t *testing.T) {
+				env := validEnvironment()
+				env["LLMGW_DATABASE_DRIVER"] = driver
+				if driver == "postgres" {
+					env["LLMGW_DATABASE_URL"] = "postgres://gateway:secret@db.example/llmgw?sslmode=verify-full"
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Load() error = %v", err)
-			}
-			if cfg.AnalyticsRetention != tt.want {
-				t.Fatalf("AnalyticsRetention = %s, want %s", cfg.AnalyticsRetention, tt.want)
-			}
-		})
+				env["LLMGW_ANALYTICS_RETENTION"] = tt.value
+				cfg, err := config.Load(lookup(env))
+				if tt.wantErr {
+					if err == nil {
+						t.Fatalf("Load() accepted analytics retention %q", tt.value)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Load() error = %v", err)
+				}
+				if cfg.AnalyticsRetention != tt.want {
+					t.Fatalf("AnalyticsRetention = %s, want %s", cfg.AnalyticsRetention, tt.want)
+				}
+			})
+		}
 	}
 }
 

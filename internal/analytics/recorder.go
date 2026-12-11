@@ -387,6 +387,9 @@ func (r *Recorder) cleanup(at time.Time) {
 	defer cancel()
 	for ctx.Err() == nil {
 		deleted, err := r.store.DeleteUsageBefore(ctx, cutoff)
+		if ctx.Err() == context.DeadlineExceeded {
+			break
+		}
 		if err != nil {
 			r.cleanupHealthy.Store(false)
 			if r.ctx.Err() == nil {
