@@ -234,7 +234,10 @@ func TestPostgresAnalyticsVolume(t *testing.T) {
 			t.Fatal(err)
 		}
 		query := parsed.Query()
-		query.Set("options", "-c session_preload_libraries=auto_explain -c auto_explain.log_min_duration=0 -c auto_explain.log_analyze=on -c auto_explain.log_buffers=on")
+		query.Set("session_preload_libraries", "auto_explain")
+		query.Set("auto_explain.log_min_duration", "0")
+		query.Set("auto_explain.log_analyze", "on")
+		query.Set("auto_explain.log_buffers", "on")
 		parsed.RawQuery = query.Encode()
 		measureAnalyticsVolume(t, openAnalyticsVolume(t, parsed.String()), now, "explain", 1)
 	}
