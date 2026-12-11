@@ -40,6 +40,15 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/filter-%d", width, i), func(t *testing.T) {
 				filter.From, filter.To = end.Add(-width), end
 				var count, measured, tokens, generated, cached int64
+				bucketWidth, origin := 5*time.Minute, filter.From
+				switch {
+				case width > 7*24*time.Hour:
+					bucketWidth, origin = 24*time.Hour, filter.From.Truncate(24*time.Hour)
+				case width > 24*time.Hour:
+					bucketWidth = time.Hour
+				}
+				type bucketTotals struct{ requests, input, output int64 }
+				buckets := make(map[time.Time]bucketTotals)
 				for _, r := range records {
 					if r.OccurredAt.Before(filter.From) || !r.OccurredAt.Before(filter.To) ||
 						(filter.ClientID != nil && r.ClientID != *filter.ClientID) ||
@@ -48,11 +57,20 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 						continue
 					}
 					count++
+					start := origin.Add(r.OccurredAt.Sub(origin).Truncate(bucketWidth))
+					if start.Before(filter.From) {
+						start = filter.From
+					}
+					bucket := buckets[start]
+					bucket.requests++
 					if r.UsageAvailable {
 						measured++
 						tokens += *r.InputTokens
 						generated += *r.OutputTokens
+						bucket.input += *r.InputTokens
+						bucket.output += *r.OutputTokens
 					}
+					buckets[start] = bucket
 					if r.CacheReadTokens != nil {
 						cached += *r.CacheReadTokens
 					}
@@ -69,8 +87,22 @@ func TestPostgresAnalyticsRollupsMatchLedger(t *testing.T) {
 					t.Fatalf("cache=%v, want %d reported tokens or nil for unknown", s.CacheReadTokens, cached)
 				}
 				var series, breakdown int64
+				at := origin
 				for _, point := range got.Series {
+					wantStart := at
+					if wantStart.Before(filter.From) {
+						wantStart = filter.From
+					}
+					want := buckets[wantStart]
+					if !point.BucketStart.Equal(wantStart) || point.RequestCount != want.requests ||
+						point.InputTokens != want.input || point.OutputTokens != want.output {
+						t.Fatalf("point=%+v, want start=%v totals=%+v", point, wantStart, want)
+					}
 					series += point.RequestCount
+					at = at.Add(bucketWidth)
+				}
+				if count != 0 && at.Before(filter.To) {
+					t.Fatalf("chart ended at %v before range end %v", at, filter.To)
 				}
 				for _, row := range got.Breakdown {
 					breakdown += row.RequestCount

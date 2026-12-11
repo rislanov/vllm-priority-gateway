@@ -56,7 +56,7 @@ func prepareAnalyticsVolume(t *testing.T, dsn string, now time.Time, size int64)
 		occurred_at,request_id,client_id,client_name,model_pool_id,model_name,backend_name,
 		http_status,duration_ms,retry_count,disconnected,usage_available,input_tokens,output_tokens,cache_read_tokens
 	)
-	SELECT $1::timestamptz - interval '90 days' + (g - 1) * (7776000.0 / $2::bigint) * interval '1 second',
+	SELECT $1::timestamptz - interval '2160 hours' + (g - 1) * (7776000.0 / $2::bigint) * interval '1 second',
 		'volume-' || g, 1 + g % 13, 'Client ' || (1 + g % 13), 1 + g % 4, 'Model ' || (1 + g % 4),
 		'fixture', 200, 50, 0, false, g % 7 <> 0,
 		CASE WHEN g % 7 <> 0 THEN 128 + g % 128 END,
