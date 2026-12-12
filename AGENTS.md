@@ -41,11 +41,12 @@ ALWAYS prefer MCP graph tools over grep/glob/file-search for code discovery.
 Follow [the coordination compatibility policy](docs/coordination-compatibility.md).
 
 - v0.7.0 is the baseline: coordination contract 4, rate algorithm 1. Preserve
-  mixed-version compatibility from v0.7.0 through the remaining 0.x releases.
+  mixed-version compatibility from v0.7.0 through the remaining 0.x releases,
+  except for the schema 7 to 8 deployment boundary described below.
   Apply the same rule within each subsequent major. This is an explicit project
   commitment even before 1.0; it does not cover earlier 0.x contracts.
 - Do not bump the coordination contract for an ordinary application release.
-  Incompatible changes belong to a new application major with an explicit
+  Incompatible protocol changes belong to a new application major with an explicit
   transition procedure; keeping the version constant does not make a change safe.
 - Preserve the exact policy fingerprint for identical effective settings,
   including defaults and the JSON shape/order of ReplicaPolicy and nested types.
@@ -56,7 +57,10 @@ Follow [the coordination compatibility policy](docs/coordination-compatibility.m
 - Schema changes must preserve old-process operation AND restart/rollback.
   Store.Open currently runs migrations on every start: a newer migration version
   can prevent an old binary from starting even when all SQL changes are additive.
-  Resolve and test that boundary before introducing a migration in this series.
+  The sole approved 0.x exception is PostgreSQL analytics migration 000008.
+  Drain and stop all gateways before upgrading from schema 7 to 8. Never run
+  schema-7 writers on schema 8. Returning to v0.7.0 requires restoring the
+  pre-upgrade backup. This exception does not extend to later migrations.
 - New functionality must work safely during mixed-version operation or remain
   disabled until all serving replicas support it. Do not promise nonblocking
   token-policy activation: current legacy leases can cause token_policy_transition.

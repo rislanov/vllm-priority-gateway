@@ -1,11 +1,13 @@
 package postgres_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
+	pgstore "github.com/rislanov/vllm-priority-gateway/internal/store/postgres"
 )
 
 func TestPostgresAnalyticsCleanupRoundsCutoffUpToMicrosecond(t *testing.T) {
@@ -58,5 +60,49 @@ func TestPostgresAnalyticsRollupReads(t *testing.T) {
 	}
 	if page.Total != 1 || len(page.Requests) != 1 || page.Requests[0].RequestID != "recent" {
 		t.Fatalf("page = %+v", page)
+	}
+}
+
+func TestPostgresAnalyticsCleanupSkipsLockedRowsWithOneConnection(t *testing.T) {
+	ctx := t.Context()
+	s, err := pgstore.Open(ctx, pgstore.Options{DatabaseURL: emptyMigrationSchema(t), ConfigMaxConns: 1, AnalyticsMaxConns: 1, CoordinationMaxConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Now().UTC().Truncate(time.Second)
+	record := func(id string, ts time.Time) analytics.RequestRecord {
+		return postgresAnalyticsRecord(id, ts, 1, "Client", 2, "Model", nil, nil, nil)
+	}
+	if err := s.InsertUsageBatch(ctx, []analytics.RequestRecord{record("locked", at.Add(-2*time.Hour)), record("expired", at.Add(-time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.ConfigPool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM usage_requests WHERE request_id='locked' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the row lock through the cleanup and the next write.
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if count, err := s.DeleteUsageBefore(bounded, at); err != nil || count != 1 {
+		t.Fatalf("cleanup with locked row = %d, %v", count, err)
+	}
+	if err := s.InsertUsageBatch(bounded, []analytics.RequestRecord{record("fresh", at)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := s.DeleteUsageBefore(ctx, at); err != nil || count != 1 {
+		t.Fatalf("cleanup after unlocking = %d, %v", count, err)
+	}
+	d, page, err := s.AnalyticsDashboard(ctx, analytics.Filter{From: at.Add(-3 * time.Hour), To: at.Add(time.Hour)}, 10, 0)
+	if err != nil || d.Summary.RequestCount != 3 || page.Total != 1 || len(page.Requests) != 1 || page.Requests[0].RequestID != "fresh" {
+		t.Fatalf("summary=%+v page=%+v error=%v", d.Summary, page, err)
 	}
 }

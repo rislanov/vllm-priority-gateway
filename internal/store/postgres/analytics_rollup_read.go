@@ -194,13 +194,14 @@ func queryUsageGroups(ctx context.Context, q pgQuerier, f analytics.Filter, dail
 func analyticsDataset(ctx context.Context, q pgQuerier, f analytics.Filter, archiveFrom *time.Time) (analytics.Dataset, error) {
 	out := analytics.Dataset{
 		Series: []analytics.SeriesPoint{}, Breakdown: []analytics.BreakdownRow{}, Clients: []analytics.Dimension{}, Models: []analytics.Dimension{},
-		DetailsFrom: f.DetailsFrom, DetailsClipped: f.DetailsFrom != nil && f.From.Before(*f.DetailsFrom),
+		DetailsFrom: f.DetailsFrom, DetailsCompleteFrom: archiveFrom,
+		DetailsClipped: f.DetailsFrom != nil && f.From.Before(*f.DetailsFrom),
 	}
 	if !f.From.Before(f.To) {
 		return out, nil
 	}
-	archived := archiveFrom != nil && f.From.Before(*archiveFrom)
-	if archived {
+	out.DetailsPartial = archiveFrom != nil && f.From.Before(*archiveFrom)
+	if out.DetailsPartial {
 		f.From = dayStart(f.From)
 		if dayStart(f.To).Before(*archiveFrom) {
 			f.To = followingDay(f.To)
@@ -217,7 +218,7 @@ func analyticsDataset(ctx context.Context, q pgQuerier, f analytics.Filter, arch
 	var totals usageTotals
 	pairs := make(map[usagePair]usageGroup)
 	buckets := make(map[int64]usageTotals)
-	fine := !archived && f.To.Sub(f.From) <= 7*usageDay
+	fine := !out.DetailsPartial && f.To.Sub(f.From) <= 7*usageDay
 	origin := dayStart(f.From)
 	dayCount := ceilDividePositive(f.To.UnixMicro()-origin.UnixMicro(), usageDay.Microseconds())
 	width := ceilDividePositive(dayCount, 366)

@@ -65,13 +65,44 @@ Configuration writes commit with `synchronous_commit=on`, increment one global r
 
 ### Analytics schema 8 upgrade
 
-This schema change requires the stop/start upgrade path. For a release from v0.7.0, use a major-version transition or establish a staged compatibility path under the [coordination policy](coordination-compatibility.md#migration-boundary).
+This [one-time exception](coordination-compatibility.md#analytics-migration-000008)
+requires a planned stop/start upgrade from schema 7, including v0.7.0.
+The coordination protocol remains unchanged. The registration guard cannot
+detect old analytics writers. An old writer can bypass the new totals after
+the migration releases its table lock.
 
-1. Drain and stop the existing gateways. Take the normal database backup before applying the release.
-2. Start one upgraded gateway. Its embedded migration builds daily totals and name catalogs from all available request history. Allow extra time for the one-time scan. Check migration version 8, readiness, and an authenticated analytics page before enabling traffic and starting the other replicas.
-3. Verify the runtime role has read and write access to `usage_daily`, `usage_clients`, `usage_models`, and `usage_detail_retention`. Check `LLMGW_ANALYTICS_RETENTION` on every replica. An explicitly configured value such as `2160h` continues to apply.
+1. Record the previous image and settings. Keep coordination settings unchanged
+   and `LLMGW_COORDINATION_RESET_ON_START=false`. Check the retention value on
+   every replica. PostgreSQL now defaults to 30 days even on an existing
+   installation. An explicit `2160h` preserves 90 days and `0` disables cleanup.
+2. Suspend automatic restarts of old replicas. Stop incoming traffic, drain
+   requests and streams, then shut down all gateways gracefully. Back up the
+   database and verify that the backup can be restored. Record the journal
+   totals using the [release notes](releases/unreleased.md).
+3. Start one upgraded replica. Startup automatically applies migration 000008
+   under the migration lock. It reads all retained requests while holding a
+   share lock on `usage_requests`. Allow enough time for the scan. Configure
+   default privileges for new tables or grant the runtime role the required
+   SELECT, INSERT and UPDATE privileges on `usage_daily`, `usage_clients`,
+   `usage_models` and `usage_detail_retention` before serving traffic.
+4. Verify clean schema 8, check the daily totals against the pre-upgrade
+   journal and open the authenticated Analytics page. The recorder can start
+   deleting expired details immediately after startup. To inspect all details
+   during validation, optionally start with `LLMGW_ANALYTICS_RETENTION=0`,
+   then restart with the intended value after validation.
+5. Start the remaining upgraded replicas. Check `/coordination-readyz`,
+   `/inference-readyz` and `components.analytics` in the JSON body of
+   `/readyz` on each replica before reopening ingress.
 
-The collector starts once the migration succeeds. The old binary expects its embedded migration version at startup. A manual downgrade to version 7 drops the daily totals, catalogs, and retention boundary. Once detail cleanup has run, preserve the archived totals before downgrading. Restoring a backup also restores the database state at its snapshot time.
+If checks fail, keep traffic stopped. To return to v0.7.0, stop the upgraded
+group and restore the pre-upgrade backup to a separate database. Verify
+schema 7, configuration and key revocations, then start the old image against
+the restored database and check readiness. Fence the other database against
+writes. After traffic has resumed, first drain the upgraded group, preserve
+the current database and account for every change since the backup. Restoring
+the snapshot loses later changes. A manual down migration drops archived
+totals and cannot restore deleted details. Never edit `schema_migrations`
+to force startup.
 
 ### Priority reserve upgrade
 

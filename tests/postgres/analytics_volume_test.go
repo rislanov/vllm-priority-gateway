@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func openAnalyticsVolume(t *testing.T, dsn string) *pgstore.Store {
 	return store
 }
 
-func measureAnalyticsVolume(t *testing.T, store *pgstore.Store, now time.Time, phase string, samples int) {
+func measureAnalyticsVolume(t *testing.T, store *pgstore.Store, now time.Time, phase string, samples int, writes *atomic.Int64) {
 	t.Helper()
 	server := httptest.NewServer(analyticsTestHandler(t, store, now, 720*time.Hour))
 	defer server.Close()
@@ -100,7 +101,11 @@ func measureAnalyticsVolume(t *testing.T, store *pgstore.Store, now time.Time, p
 			if samples == 1 {
 				warmups = 0
 			}
+			var startBatches int64
 			for i := -warmups; i < samples; i++ {
+				if i == 0 && writes != nil {
+					startBatches = writes.Load()
+				}
 				path := server.URL + "/admin/analytics?range=" + period + filter
 				start := time.Now()
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
@@ -121,6 +126,13 @@ func measureAnalyticsVolume(t *testing.T, store *pgstore.Store, now time.Time, p
 				if i >= 0 {
 					times = append(times, elapsed)
 				}
+			}
+			if writes != nil {
+				batches := writes.Load() - startBatches
+				if batches == 0 {
+					t.Fatalf("no concurrent commits during measured requests for %s%s", period, filter)
+				}
+				t.Logf("%s%s: %d batches committed during sampling", period, filter, batches)
 			}
 			slices.Sort(times)
 			t.Logf("%s %s filtered=%t samples=%d p50=%s p95=%s", phase, period, filter != "", samples,
@@ -187,7 +199,7 @@ func TestPostgresAnalyticsVolume(t *testing.T) {
 	start := time.Now()
 	store := openAnalyticsVolume(t, dsn)
 	t.Logf("startup migration = %s", time.Since(start))
-	measureAnalyticsVolume(t, store, now, "before cleanup", 30)
+	measureAnalyticsVolume(t, store, now, "before cleanup", 30, nil)
 	if os.Getenv("LLMGW_ANALYTICS_VOLUME_BASELINE") != "" {
 		return
 	}
@@ -199,34 +211,10 @@ func TestPostgresAnalyticsVolume(t *testing.T) {
 	if err := store.AnalyticsPool().QueryRow(t.Context(), "SELECT sum(request_count) FROM usage_daily").Scan(&after); err != nil || after != before {
 		t.Fatalf("count after cleanup = %d, err=%v, want %d", after, err, before)
 	}
-	measureAnalyticsVolume(t, store, now, "after cleanup", 30)
-	writes := make(chan error, 1)
-	go func() {
-		var longest time.Duration
-		for batch := 0; batch < 100; batch++ {
-			records := make([]analytics.RequestRecord, 64)
-			for i := range records {
-				records[i] = postgresAnalyticsRecord(fmt.Sprintf("measure-%d-%d", batch, i), now.Add(-time.Hour), 1, "Client 1", 1, "Model 1", nil, nil, nil)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			start := time.Now()
-			err := store.InsertUsageBatch(ctx, records)
-			longest = max(longest, time.Since(start))
-			cancel()
-			if err != nil {
-				writes <- err
-				return
-			}
-		}
-		t.Logf("100 write batches succeeded, slowest = %s", longest)
-		writes <- nil
-	}()
-	measureAnalyticsVolume(t, store, now, "write load", 30)
-	if err := <-writes; err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AnalyticsPool().QueryRow(t.Context(), "SELECT sum(request_count) FROM usage_daily").Scan(&after); err != nil || after != before+6400 {
-		t.Fatalf("count after concurrent writes = %d, err=%v, want %d", after, err, before+6400)
+	measureAnalyticsVolume(t, store, now, "after cleanup", 30, nil)
+	inserted := measureAnalyticsWriteLoad(t, store, now)
+	if err := store.AnalyticsPool().QueryRow(t.Context(), "SELECT sum(request_count) FROM usage_daily").Scan(&after); err != nil || after != before+inserted {
+		t.Fatalf("count after concurrent writes = %d, err=%v, want %d", after, err, before+inserted)
 	}
 	if os.Getenv("LLMGW_ANALYTICS_EXPLAIN") != "" {
 		parsed, err := url.Parse(dsn)
@@ -239,6 +227,53 @@ func TestPostgresAnalyticsVolume(t *testing.T) {
 		query.Set("auto_explain.log_analyze", "on")
 		query.Set("auto_explain.log_buffers", "on")
 		parsed.RawQuery = query.Encode()
-		measureAnalyticsVolume(t, openAnalyticsVolume(t, parsed.String()), now, "explain", 1)
+		measureAnalyticsVolume(t, openAnalyticsVolume(t, parsed.String()), now, "explain", 1, nil)
 	}
+}
+
+// Keep writing until the final measurement. Wait for any in-flight batch
+// before checking totals or returning the database to the test cleanup.
+func measureAnalyticsWriteLoad(t *testing.T, store *pgstore.Store, now time.Time) (inserted int64) {
+	t.Helper()
+	const batchSize = 64
+	var batches atomic.Int64
+	var longest time.Duration
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	defer func() {
+		close(stop)
+		if err := <-done; err != nil {
+			t.Errorf("concurrent insert: %v", err)
+		}
+		t.Logf("%d write batches, slowest = %s", batches.Load(), longest)
+		inserted = batches.Load() * batchSize
+	}()
+	go func() {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for batch := 0; ; batch++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			case <-ticker.C:
+			}
+			records := make([]analytics.RequestRecord, batchSize)
+			for i := range records {
+				records[i] = postgresAnalyticsRecord(fmt.Sprintf("measure-%d-%d", batch, i), now.Add(-time.Hour), 1, "Client 1", 1, "Model 1", nil, nil, nil)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			start := time.Now()
+			err := store.InsertUsageBatch(ctx, records)
+			longest = max(longest, time.Since(start))
+			cancel()
+			if err != nil {
+				done <- err
+				return
+			}
+			batches.Add(1)
+		}
+	}()
+	measureAnalyticsVolume(t, store, now, "write load", 30, &batches)
+	return
 }

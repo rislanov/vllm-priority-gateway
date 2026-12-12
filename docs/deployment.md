@@ -27,6 +27,11 @@ The reverse proxy must:
 
 ## Compatible PostgreSQL rolling updates
 
+**Exception for analytics migration 000008.** When moving from schema 7 to
+8, [drain and stop all gateways](postgresql-production.md#analytics-schema-8-upgrade)
+before starting the first upgraded replica. Do not use a rolling update for
+that transition.
+
 From v0.7.0 onward, releases must preserve the coordination protocol within an
 application major; see the [compatibility policy](coordination-compatibility.md).
 The policy starts at contract 4 and does not make earlier contracts compatible.
@@ -322,4 +327,4 @@ Escrow the exact `LLMGW_API_KEY_HMAC_SECRET` with the state backup. The current 
 
 Use the `postgres` profile for two or more gateway replicas. PostgreSQL 16+, separate direct migration and runtime-pooler URLs, least-privilege roles, TLS verification, synchronous durability/failover fencing, rollout order, backup/restore, and acknowledged-data-loss disaster recovery are specified in [PostgreSQL production profile](postgresql-production.md). Do not mix a SQLite configuration store with PostgreSQL coordination. Start one replica, configure and validate it, then add only replicas with the same coordination fingerprint. Gate rollout on `/coordination-readyz` and client traffic on `/inference-readyz`.
 
-For the initial move to analytics schema 8, follow the [analytics stop/start upgrade procedure](postgresql-production.md#analytics-schema-8-upgrade).
+See the [analytics release notes](releases/unreleased.md) for the schema 8 maintenance window and backup requirements.

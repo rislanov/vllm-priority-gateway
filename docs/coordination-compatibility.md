@@ -6,13 +6,15 @@ Starting with **v0.7.0**, preserve the PostgreSQL coordination protocol within
 each application major version. The baseline is coordination contract **4** and
 rate algorithm **1**. All subsequent 0.x releases must remain compatible with
 v0.7.0 and one another for mixed-version operation with identical effective
-coordination settings. This is an explicit project rule despite the pre-1.0
-version number. Earlier 0.x releases used different contracts and are excluded.
+coordination settings. The only exception is the
+[schema 7 to 8 deployment boundary](#analytics-migration-000008). This rule
+applies before 1.0. Earlier 0.x releases used different contracts and are
+excluded.
 
 Keep releasing application changes normally (0.7.1, 0.8.0, and so on); do not
 reuse the 0.7.0 version for different binaries. The coordination contract stays
-fixed independently of the application version. A genuinely incompatible change
-requires a new application major and a documented transition procedure. A major
+fixed independently of the application version. An incompatible protocol
+change requires a new major version and a documented transition. A major
 bump itself does not provide that procedure or guarantee a zero-downtime transition.
 
 This decision establishes a development constraint. It adds no runtime bypass,
@@ -36,9 +38,9 @@ can be the starting point without changing its coordination implementation.
 - **Configuration:** preserve the meaning of existing values and defaults.
   Application compatibility does not permit rolling changes to incompatible
   coordination settings. Keep those settings unchanged during a binary rollout.
-- **Database:** preserve old-binary queries, writes, startup and rollback, not
-  merely the existence of old columns. SQLite remains a single-process profile;
-  this policy does not enable SQLite rolling overlap.
+- **Database:** preserve old-binary queries, writes, startup and rollback except
+  for the specific schema 7 to 8 transition below. SQLite remains a
+  single-process profile.
 
 New features must either preserve these guarantees while old replicas serve, or
 remain disabled until all serving replicas support them. Their later activation
@@ -55,21 +57,30 @@ binary's embedded migration source. An old binary can therefore fail to restart
 after a new migration, even if its already-running process can still query the
 expanded schema. v0.7.0 embeds migrations through 000007.
 
-Consequently, adding 000008 is not automatically a compatible minor-release
-change. Before advancing the schema, provide and verify a compatible startup
-and rollback path for the supported old binaries. A staged compatibility release
-may be needed; every overlap stage must keep its old binaries restartable. Do
-not advertise a required multi-step route as a direct rolling upgrade from every
-0.x version. If no compatible route is available, defer the migration or treat
-the change as a major-version transition.
+For future migrations, verify the startup and rollback path for supported
+older binaries before advancing the schema. Every stage of a staged rollout
+must keep the relevant older binaries restartable. If no compatible route
+exists, defer the migration or use a major-version transition. Check DDL
+lock duration under load. Never rewrite released migrations or run destructive
+down migrations during a rolling rollback.
 
-Use additive expansion followed by later cleanup where appropriate, but also
-check DDL lock duration under load. Do not rewrite already released migrations
-or run destructive down migrations as part of a rolling binary rollback.
+### Analytics migration 000008
+
+The one approved 0.x exception covers the PostgreSQL transition from
+schema 7 to 8 for analytics rollups. Contract 4, rate algorithm 1, policy
+fingerprints and all coordination checks remain unchanged. Follow the
+[stop/start upgrade and backup procedure](postgresql-production.md#analytics-schema-8-upgrade).
+A gateway that only knows schema 7 cannot restart on schema 8. A running
+old writer could add requests without updating the daily totals, so the
+two groups must never overlap. Returning to the old binary requires the
+pre-upgrade backup. Verify refusal on schema 8 and successful startup on
+a restored schema 7 copy. The new 30-day default applies only to PostgreSQL
+request details. All coordination defaults remain unchanged. Subsequent
+schema changes still require the normal compatibility checks.
 
 ## Deployment consequences
 
-For releases satisfying this policy, use the
+For releases with compatible database versions, use the
 [compatible rolling deployment procedure](deployment.md#compatible-postgresql-rolling-updates).
 The registration guard already allows replicas with the same policy fingerprint;
 the binary version is informational and does not enter that hash.

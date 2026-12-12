@@ -42,7 +42,7 @@ type analyticsPage struct {
 	ToCanonical    string
 	SeriesFrom     string
 	SeriesTo       string
-	DetailsClipped bool
+	EarlierCleanup bool
 	ClientID       string
 	ModelPoolID    string
 	UsageAvailable string
@@ -263,7 +263,8 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		page.SeriesFrom = dataset.EffectiveFrom.UTC().Format(time.RFC3339Nano)
 		page.SeriesTo = dataset.EffectiveTo.UTC().Format(time.RFC3339Nano)
 	}
-	page.DetailsClipped = dataset.DetailsClipped
+	page.EarlierCleanup = dataset.DetailsPartial && dataset.DetailsCompleteFrom != nil &&
+		(dataset.DetailsFrom == nil || dataset.DetailsCompleteFrom.After(*dataset.DetailsFrom))
 	if query.Filter.ClientID != nil {
 		page.ClientID = strconv.FormatInt(*query.Filter.ClientID, 10)
 	}

@@ -63,11 +63,16 @@ func (*Store) UsageRetentionPolicy() analytics.RetentionPolicy {
 }
 
 func (s *Store) DeleteUsageBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	// A single batch shares the analytics pool with the five-second writer.
+	// Bound other waits (e.g. the retention row) even when the pass has
+	// minutes left. Locked request rows are eligible again on the next pass.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	var deleted int64
 	err := s.analytics.QueryRow(ctx, `WITH removed AS (
 		DELETE FROM usage_requests WHERE id IN (
 			SELECT id FROM usage_requests WHERE occurred_at < $1::timestamptz
-			ORDER BY occurred_at, id LIMIT $2::bigint
+			ORDER BY occurred_at, id LIMIT $2::bigint FOR UPDATE SKIP LOCKED
 		)
 		RETURNING occurred_at
 	), horizon AS (

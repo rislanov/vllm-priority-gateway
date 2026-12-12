@@ -135,23 +135,40 @@ func TestPostgresAnalyticsRollupRetention(t *testing.T) {
 
 			// A larger retention setting after cleanup does not restore dropped rows.
 			if test.retention == 48*time.Hour {
+				handler = analyticsTestHandler(t, store, now, 1440*time.Hour)
+				window := "?from=2026-11-01T12:00:00Z&to=2026-11-01T12:00:01Z"
+				const warning = "Earlier cleanup may have removed request details"
+				html := get("/admin/analytics" + window).Body.String()
+				if !strings.Contains(html, warning) || !strings.Contains(html, "No retained request details") {
+					t.Fatal("missing notice for a range emptied by earlier retention")
+				}
 				late := postgresAnalyticsRecord("received-late", cutoff, 1, "Client", 2, "Model", nil, nil, nil)
 				if err := store.InsertUsageBatch(t.Context(), []analytics.RequestRecord{late}); err != nil {
 					t.Fatal(err)
 				}
-				handler = analyticsTestHandler(t, store, now, 1440*time.Hour)
-				window := "?from=2026-11-01T12:00:00Z&to=2026-11-01T12:00:01Z"
+				dataset = analytics.Dataset{}
 				if err := json.Unmarshal(get("/admin/api/analytics"+window).Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 4 || dataset.EffectiveFrom == nil {
 					t.Fatalf("historical summary after increasing retention = %+v err=%v", dataset.Summary, err)
+				}
+				if !dataset.DetailsPartial || dataset.DetailsCompleteFrom == nil || !dataset.DetailsCompleteFrom.Equal(cutoff.Add(2*time.Microsecond)) ||
+					dataset.DetailsFrom == nil || !dataset.DetailsFrom.Equal(now.Add(-1440*time.Hour)) {
+					t.Fatalf("unexpected retention boundaries: %+v", dataset)
+				}
+				csvRows, err := csv.NewReader(get("/admin/api/analytics/export.csv" + window).Body).ReadAll()
+				if err != nil || len(csvRows) != 2 || !strings.Contains(strings.Join(csvRows[1], ","), late.RequestID) {
+					t.Fatalf("expected only the late detail in CSV: %v, %v", csvRows, err)
 				}
 				if err := json.Unmarshal(get("/admin/api/analytics/requests"+window).Body.Bytes(), &page); err != nil || page.Total != 1 || page.Requests[0].RequestID != late.RequestID {
 					t.Fatalf("details after increasing retention = %+v err=%v", page, err)
 				}
-				html := get("/admin/analytics" + window).Body.String()
-				if !strings.Contains(html, "Showing 1–1 of 1") {
+				html = get("/admin/analytics" + window).Body.String()
+				if !strings.Contains(html, warning) || !strings.Contains(html, "Showing 1–1 of 1") {
 					t.Fatal("dashboard must show one of one available detail rows")
 				}
 				handler = analyticsTestHandler(t, store, now, 0)
+				if !strings.Contains(get("/admin/analytics"+window).Body.String(), warning) || strings.Contains(get("/admin/analytics?range=1h").Body.String(), warning) {
+					t.Fatal("disabled retention must preserve the warning only for affected ranges")
+				}
 				if err := json.Unmarshal(get("/admin/api/analytics?from=2020-01-01T00:00:00Z&to=9999-12-31T23:59:59.999999999Z").Body.Bytes(), &dataset); err != nil || dataset.Summary.RequestCount != 4 || dataset.EffectiveTo == nil {
 					t.Fatalf("extreme historical summary = %+v and end %v, err=%v", dataset.Summary, dataset.EffectiveTo, err)
 				}

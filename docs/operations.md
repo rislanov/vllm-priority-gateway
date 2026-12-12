@@ -127,11 +127,33 @@ Analytics is metadata-only. It stores timestamps, generated request IDs, configu
 
 `LLMGW_ANALYTICS_RETENTION` controls how long completed request details are kept. The default is `720h` (30 days) on PostgreSQL and `2160h` (90 days) on SQLite. Set it to `0` to disable automatic deletion. Apply a new retention setting by restarting the gateway. Increasing retention applies to details still on disk and future requests. PostgreSQL records the time boundary of deleted details.
 
-On PostgreSQL the collector runs in the background at startup and hourly. Each pass has a two-minute budget and deletes up to 50,000 expired rows per transaction with a 100 ms pause after a full batch. Later passes continue any remaining work. PostgreSQL keeps daily totals and the last observed client and model names indefinitely. Request lists and CSV exports follow the detailed retention window. Historical summaries show their effective UTC dates when a partial archived day must be included in full. Use the `effectiveFrom`, `effectiveTo`, and `detailsFrom` fields of the analytics JSON response to distinguish these boundaries.
+On PostgreSQL the collector runs in the background at startup and hourly. Each pass has a two-minute budget and deletes up to 50,000 expired rows per transaction with a 100 ms pause after a full batch. Each batch has a two-second deadline to limit contention with analytics writes. Cleanup skips locked request rows. A later pass retries outstanding work. PostgreSQL keeps daily totals and the last observed client and model names indefinitely. Request lists and CSV exports follow the detailed retention window. Historical summaries show their effective UTC dates when a partial archived day must be included in full. The analytics JSON reports the adjusted summary interval in `effectiveFrom` and `effectiveTo`.
+
+The configured cutoff is `detailsFrom`. The later of this cutoff and the recorded deletion boundary is `detailsCompleteFrom`. These fields are omitted when their respective boundaries do not exist. When `detailsPartial` is true, cleanup or the configured retention window may have excluded some details in the selected range. The table and CSV still include surviving records within the configured window, including late arrivals. This boundary only accounts for retention. It cannot detect failed writes or gaps that predate migration 000008.
 
 Size storage for request rate times retention. SQLite deletes can leave reusable space in the database, and its WAL can grow until a checkpoint. Monitor both `llmgw.db` and `llmgw.db-wal`.
 
 Cache-read tokens are a subset of input tokens. Missing cache detail means the upstream did not report it; it is unknown, not zero. Cache totals and hit ratios therefore use only the cache-known subset.
+
+### Analytics write failures
+
+Usage analytics is best effort. Use it for operational reporting. Billing
+and audit workflows need an independent source of record. The recorder
+buffers events in memory and gives each batch of up to 64 records five
+seconds to persist. On a write error or timeout it logs
+`usage batch persistence failed`, reports a failure for each record in the
+batch and continues with later batches. It does not retry that batch.
+A process crash can also lose buffered events. Completed inference
+responses remain unchanged.
+
+Monitor increases in `llmgw_usage_persistence_failures_total` on each replica.
+Check the log for the batch size, first and last request IDs and error.
+Inspect database availability, connection pool waits and locks. The
+`/readyz` endpoint returns HTTP 200 even when `components.analytics` is
+`degraded`. Check the JSON body. A subsequent successful write clears the
+writer failure state but cannot fill gaps in the journal, daily totals or
+exports. A lost commit acknowledgement can also report a failure for data
+that reached the database, so the counter cannot measure exact data loss.
 
 ### Analytics time zones and shared ranges
 
