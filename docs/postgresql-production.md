@@ -63,6 +63,47 @@ Startup applies embedded, forward-only migrations under the PostgreSQL migration
 
 Configuration writes commit with `synchronous_commit=on`, increment one global revision, and notify `llmgw_config_changed`. Notifications are hints: each replica also polls with jitter and checks immediately after reconnect. Older snapshots are discarded. Admission compares the request's snapshot revision and API-key identity with PostgreSQL; a stale result forces one synchronous full reauthentication, authorization, policy-resolution, and admission retry.
 
+### Analytics schema 8 upgrade
+
+This [one-time exception](coordination-compatibility.md#analytics-migration-000008)
+requires a planned stop/start upgrade from schema 7, including v0.7.0.
+The coordination protocol remains unchanged. The registration guard cannot
+detect old analytics writers. An old writer can bypass the new totals after
+the migration releases its table lock.
+
+1. Record the previous image and settings. Keep coordination settings unchanged
+   and `LLMGW_COORDINATION_RESET_ON_START=false`. Check the retention value on
+   every replica. PostgreSQL now defaults to 30 days even on an existing
+   installation. An explicit `2160h` preserves 90 days and `0` disables cleanup.
+2. Suspend automatic restarts of old replicas. Stop incoming traffic, drain
+   requests and streams, then shut down all gateways gracefully. Back up the
+   database and verify that the backup can be restored. Record the journal
+   totals using the [release notes](releases/unreleased.md).
+3. Start one upgraded replica. Startup automatically applies migration 000008
+   under the migration lock. It reads all retained requests while holding a
+   share lock on `usage_requests`. Allow enough time for the scan. Configure
+   default privileges for new tables or grant the runtime role the required
+   SELECT, INSERT and UPDATE privileges on `usage_daily`, `usage_clients`,
+   `usage_models` and `usage_detail_retention` before serving traffic.
+4. Verify clean schema 8, check the daily totals against the pre-upgrade
+   journal and open the authenticated Analytics page. The recorder can start
+   deleting expired details immediately after startup. To inspect all details
+   during validation, optionally start with `LLMGW_ANALYTICS_RETENTION=0`,
+   then restart with the intended value after validation.
+5. Start the remaining upgraded replicas. Check `/coordination-readyz`,
+   `/inference-readyz` and `components.analytics` in the JSON body of
+   `/readyz` on each replica before reopening ingress.
+
+If checks fail, keep traffic stopped. To return to v0.7.0, stop the upgraded
+group and restore the pre-upgrade backup to a separate database. Verify
+schema 7, configuration and key revocations, then start the old image against
+the restored database and check readiness. Fence the other database against
+writes. After traffic has resumed, first drain the upgraded group, preserve
+the current database and account for every change since the backup. Restoring
+the snapshot loses later changes. A manual down migration drops archived
+totals and cannot restore deleted details. Never edit `schema_migrations`
+to force startup.
+
 ### Priority reserve upgrade
 
 Migration 5 adds `model_pools.high_priority_reserve` (default `0`) and the admission class on each `request_leases` row. Under the existing pool admission lock, one aggregate counts all unexpired leases and the Normal/Background subset using the same database timestamp. The authenticated class and reserve are checked against the locked database policy before allocation. Completion deletes the original lease; expiration releases capacity logically even before maintenance deletes rows. Existing leases without historical class information are conservatively backfilled as Normal.

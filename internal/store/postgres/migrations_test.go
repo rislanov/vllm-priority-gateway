@@ -25,6 +25,8 @@ func TestEmbeddedMigrationManifestHasContiguousUpDownPairs(t *testing.T) {
 		"migrations/000006_tokenization.down.sql",
 		"migrations/000007_request_size_admission.up.sql",
 		"migrations/000007_request_size_admission.down.sql",
+		"migrations/000008_analytics_rollups.up.sql",
+		"migrations/000008_analytics_rollups.down.sql",
 	}
 	if !reflect.DeepEqual(manifest, want) {
 		t.Fatalf("MigrationManifest() = %v, want %v", manifest, want)

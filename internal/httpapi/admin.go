@@ -42,25 +42,27 @@ type AdminRuntime interface {
 }
 
 type AdminDependencies struct {
-	Store            AdminStore
-	Analytics        analytics.QueryStore
-	Registry         AdminRegistry
-	Runtime          AdminRuntime
-	HMACSecret       []byte
-	Random           io.Reader
-	Now              func() time.Time
-	MutationsAllowed func() bool
+	Store              AdminStore
+	Analytics          analytics.QueryStore
+	Registry           AdminRegistry
+	Runtime            AdminRuntime
+	HMACSecret         []byte
+	Random             io.Reader
+	Now                func() time.Time
+	AnalyticsRetention time.Duration
+	MutationsAllowed   func() bool
 }
 
 type AdminService struct {
-	store            AdminStore
-	analytics        analytics.QueryStore
-	registry         AdminRegistry
-	runtime          AdminRuntime
-	hmacSecret       []byte
-	random           io.Reader
-	now              func() time.Time
-	mutationsAllowed func() bool
+	store              AdminStore
+	analytics          analytics.QueryStore
+	registry           AdminRegistry
+	runtime            AdminRuntime
+	hmacSecret         []byte
+	random             io.Reader
+	now                func() time.Time
+	analyticsRetention time.Duration
+	mutationsAllowed   func() bool
 
 	randomMu  sync.Mutex
 	publishMu sync.Mutex
@@ -86,7 +88,7 @@ func NewAdminService(dependencies AdminDependencies) (*AdminService, error) {
 	return &AdminService{
 		store: dependencies.Store, analytics: dependencies.Analytics, registry: dependencies.Registry, runtime: dependencies.Runtime,
 		hmacSecret: append([]byte(nil), dependencies.HMACSecret...), random: randomSource, now: now,
-		mutationsAllowed: dependencies.MutationsAllowed,
+		mutationsAllowed: dependencies.MutationsAllowed, analyticsRetention: dependencies.AnalyticsRetention,
 	}, nil
 }
 

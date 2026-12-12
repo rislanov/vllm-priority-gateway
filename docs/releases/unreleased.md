@@ -1,0 +1,74 @@
+# PostgreSQL analytics rollups
+
+**Plan a maintenance window for migration 000008.** Stop every gateway
+using schema 7 before starting the first upgraded replica. A rolling
+upgrade across this boundary can silently omit requests from daily totals.
+After migration, v0.7.0 cannot start on the upgraded database. Returning
+to that version requires a pre-upgrade backup.
+
+## What changes
+
+PostgreSQL keeps daily UTC totals and the latest client and model names
+indefinitely. **The default retention for individual requests drops from
+90 to 30 days on both new and existing PostgreSQL installations.** Request
+lists, the details API and CSV follow this window. Existing explicit
+`LLMGW_ANALYTICS_RETENTION` values still apply. SQLite retains its 90-day
+default.
+
+Analytics is best effort. A database failure can leave gaps in request
+history and totals even when inference succeeds. Failed batches are logged
+and counted in `llmgw_usage_persistence_failures_total` without automatic
+retry. Monitor this counter and `components.analytics` in `/readyz`.
+
+## Upgrading from schema 7
+
+1. Record the current image and settings. Keep coordination settings unchanged
+   and `LLMGW_COORDINATION_RESET_ON_START=false`. Check retention on every
+   replica **before startup**. Leave it unset for 30 days, set `2160h` to
+   retain 90 days or `0` to disable cleanup. Deletion can start immediately
+   after migration. Increasing the window later cannot recover deleted details.
+2. Suspend automatic restarts, stop incoming traffic, drain requests and SSE
+   streams, then shut down all old replicas gracefully.
+3. Take and verify a restorable backup. With writers stopped, record the
+   result of the following query.
+
+   ```sql
+   SELECT count(*) AS requests, coalesce(sum(input_tokens), 0) AS input_tokens,
+          coalesce(sum(output_tokens), 0) AS output_tokens
+   FROM usage_requests;
+   ```
+
+4. Start one upgraded gateway. It automatically migrates the database and
+   builds totals from all remaining history, including requests older than
+   the new retention window. Allow time for a full scan. No separate import
+   or manual SQL migration is required.
+5. Before restoring traffic, check that the first query below returns version
+   8 with `dirty=false`. Compare the second result with the **pre-upgrade**
+   snapshot. The live journal may already be smaller.
+
+   ```sql
+   SELECT version, dirty FROM schema_migrations;
+
+   SELECT coalesce(sum(request_count), 0) AS requests,
+          coalesce(sum(input_tokens), 0) AS input_tokens,
+          coalesce(sum(output_tokens), 0) AS output_tokens
+   FROM usage_daily;
+   ```
+
+6. Verify runtime permissions on the new tables, open the authenticated
+   Analytics page and check a known range. Start the remaining upgraded
+   replicas. Confirm `/coordination-readyz`, `/inference-readyz` and the
+   analytics component in `/readyz` on each replica before reopening traffic.
+
+## Rollback
+
+If validation fails, keep traffic stopped. To return to v0.7.0, stop all
+upgraded gateways, restore the pre-upgrade backup to an isolated database
+and verify clean schema 7. Start the previous image against that restored
+database, check readiness and keep the upgraded database fenced from writes.
+
+If traffic has already resumed, drain it first and preserve the current
+database. Restoring the snapshot discards subsequent changes, including
+key revocations. Reconcile those changes before reopening traffic. Do not
+edit migration metadata or run a destructive down migration. Dropping the
+rollups cannot recover deleted request details.

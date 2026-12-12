@@ -311,9 +311,14 @@ func newGatewayApplication(
 		RetryAfter: cfg.RetryAfter,
 	})
 	publicHandler := httpapi.NewPublicHandler(service, cfg.RequestBodyLimit, nil)
+	var analyticsRetention time.Duration
+	if cfg.DatabaseDriver == "postgres" {
+		analyticsRetention = cfg.AnalyticsRetention
+	}
 	adminService, err := httpapi.NewAdminService(httpapi.AdminDependencies{
 		Store: database, Analytics: database, Registry: registryValue, Runtime: manager,
 		HMACSecret: cfg.APIKeyHMACSecret, Random: rand.Reader, MutationsAllowed: adminMutationsAllowed,
+		AnalyticsRetention: analyticsRetention,
 	})
 	if err != nil {
 		return nil, err

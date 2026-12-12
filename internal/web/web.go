@@ -40,6 +40,9 @@ type analyticsPage struct {
 	ToValue        string
 	FromCanonical  string
 	ToCanonical    string
+	SeriesFrom     string
+	SeriesTo       string
+	EarlierCleanup bool
 	ClientID       string
 	ModelPoolID    string
 	UsageAvailable string
@@ -255,6 +258,13 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		Limit:         query.Limit,
 		CSVURL:        analyticsURL("admin/api/analytics/export.csv", filterValues),
 	}
+	page.SeriesFrom, page.SeriesTo = page.FromCanonical, page.ToCanonical
+	if dataset.EffectiveFrom != nil && dataset.EffectiveTo != nil {
+		page.SeriesFrom = dataset.EffectiveFrom.UTC().Format(time.RFC3339Nano)
+		page.SeriesTo = dataset.EffectiveTo.UTC().Format(time.RFC3339Nano)
+	}
+	page.EarlierCleanup = dataset.DetailsPartial && dataset.DetailsCompleteFrom != nil &&
+		(dataset.DetailsFrom == nil || dataset.DetailsCompleteFrom.After(*dataset.DetailsFrom))
 	if query.Filter.ClientID != nil {
 		page.ClientID = strconv.FormatInt(*query.Filter.ClientID, 10)
 	}
