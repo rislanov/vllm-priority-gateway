@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/rislanov/vllm-priority-gateway/internal/config"
 )
 
 type renderedCompose struct {
@@ -379,4 +381,79 @@ func assertVolume(t *testing.T, volumes []renderedVolume, volumeType, source, ta
 		}
 	}
 	t.Errorf("volume %s:%s -> %s readOnly=%t selinux=%q not found in %#v", volumeType, source, target, readOnly, selinux, volumes)
+}
+
+func TestHeaderPolicyComposeParity(t *testing.T) {
+	if exec.Command("docker", "compose", "version").Run() != nil {
+		t.Skip("requires Compose")
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample, err := os.ReadFile(filepath.Join(root, ".env.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range []bool{false, true} {
+		for name, extra := range map[string]string{
+			"clean": "", "example": string(sample), "legacy": "LLMGW_RESPONSE_HEADER_TIMEOUT=30s\nLLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES=1\n", "partial": "LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES=0\nLLMGW_RESPONSE_HEADER_TIMEOUT=75s\n", "empty": "LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT=\n",
+		} {
+			variant := "development"
+			if release {
+				variant = "release"
+			}
+			t.Run(variant+"/"+name, func(t *testing.T) {
+				envPath := filepath.Join(t.TempDir(), "compose.env")
+				data := extra + "\nLLMGW_ADMIN_USERNAME=operator\nLLMGW_ADMIN_PASSWORD=compose-contract-password\nLLMGW_API_KEY_HMAC_SECRET=compose-contract-secret-of-at-least-32-characters\n"
+				if err := os.WriteFile(envPath, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"compose", "--env-file", envPath, "-f", "compose.yaml"}
+				if release {
+					args = append(args, "-f", "compose.release.yaml")
+				}
+				cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
+				cmd.Dir = root
+				cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rendered struct {
+					Services map[string]struct{ Environment map[string]*string }
+				}
+				if err := json.Unmarshal(out, &rendered); err != nil {
+					t.Fatal(err)
+				}
+				direct := map[string]string{}
+				for _, line := range strings.Split(data, "\n") {
+					if k, v, ok := strings.Cut(line, "="); ok && strings.HasPrefix(k, "LLMGW_") {
+						direct[k] = v
+					}
+				}
+				env := rendered.Services["gateway"].Environment
+				for _, prefix := range []string{"", "STREAMING_", "NON_STREAMING_"} {
+					for _, suffix := range []string{"", "_RETRIES"} {
+						key := "LLMGW_" + prefix + "RESPONSE_HEADER_TIMEOUT" + suffix
+						v, ok := direct[key]
+						if got := env[key]; (got != nil) != ok || got != nil && *got != v {
+							t.Fatal(key)
+						}
+					}
+				}
+				a, ae := config.Load(func(k string) (string, bool) { v, ok := direct[k]; return v, ok })
+				b, be := config.Load(func(k string) (string, bool) {
+					v := env[k]
+					if v == nil {
+						return "", false
+					}
+					return *v, true
+				})
+				if (ae != nil) != (name == "empty") || (be != nil) != (ae != nil) || a.Streaming != b.Streaming || a.NonStreaming != b.NonStreaming {
+					t.Fatalf("policy mismatch %v %v", ae, be)
+				}
+			})
+		}
+	}
 }

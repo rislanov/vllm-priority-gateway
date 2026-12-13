@@ -51,6 +51,7 @@ type gatewayApplication struct {
 	apiKeyUsage     *apiKeyUsageRecorder
 	manager         *monitor.Manager
 	transport       *http.Transport
+	inferencePools  []*http.Transport
 	runtimeCancel   context.CancelFunc
 	runtimeDone     <-chan struct{}
 	runtimeWorkers  sync.WaitGroup
@@ -217,6 +218,7 @@ func newGatewayApplication(
 	}
 	application.transport = transport
 	upstreamClient := &http.Client{Transport: transport}
+	inference := application.inferenceProxy(cfg, metrics, logger)
 	adminMutationsAllowed := func() bool {
 		return coordinationReadiness(admissionCoordinator, circuitCoordinator, replicaManager, revisionGuard, recoveryManager) == "ready"
 	}
@@ -307,7 +309,7 @@ func newGatewayApplication(
 			cfg.SessionAffinityMaxPressure,
 			routing.NewRandomSource(time.Now().UnixNano()),
 		),
-		Forwarder: proxy.NewWithResponseHeaderTimeoutRetries(upstreamClient, cfg.ResponseHeaderTimeoutRetries), Usage: apiKeyUsage,
+		Forwarder: inference, Usage: apiKeyUsage,
 		Observer: observability.Multi(metrics, observability.NewLogger(logger), requestRecorder), LookupEnv: getenv,
 		RetryAfter: cfg.RetryAfter,
 	})
@@ -429,6 +431,9 @@ func (a *gatewayApplication) Close(ctx context.Context) error {
 			a.closeErr = errors.Join(a.closeErr, closeRecorderStore(ctx, a.requestRecorder, a.database))
 		} else if a.database != nil {
 			a.closeErr = errors.Join(a.closeErr, a.database.Close())
+		}
+		for _, pool := range a.inferencePools {
+			pool.CloseIdleConnections()
 		}
 		if a.transport != nil {
 			a.transport.CloseIdleConnections()
@@ -631,4 +636,31 @@ func updateCoordinationMetrics(ctx context.Context, metrics *observability.Metri
 func (a *gatewayApplication) startWorker(run func()) {
 	a.runtimeWorkers.Add(1)
 	go func() { defer a.runtimeWorkers.Done(); run() }()
+}
+
+func (a *gatewayApplication) inferenceProxy(cfg config.Config, m *observability.Metrics, logger *slog.Logger) proxy.Inference {
+	pools := map[time.Duration]*http.Transport{a.transport.ResponseHeaderTimeout: a.transport}
+	var inherited []string
+	build := func(mode string, policy config.HeaderPolicy) *proxy.Proxy {
+		if policy.InheritTimeout {
+			inherited = append(inherited, mode+".LLMGW_RESPONSE_HEADER_TIMEOUT")
+		}
+		if policy.InheritRetries {
+			inherited = append(inherited, mode+".LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES")
+		}
+		pool := pools[policy.Timeout]
+		if pool == nil {
+			pool = a.transport.Clone()
+			pool.ResponseHeaderTimeout = policy.Timeout
+			pools[policy.Timeout] = pool
+			a.inferencePools = append(a.inferencePools, pool)
+		}
+		return proxy.NewWithResponseHeaderTimeoutRetries(&http.Client{Transport: pool}, policy.Retries)
+	}
+	result := proxy.Inference{Streaming: build("streaming", cfg.Streaming), NonStreaming: build("non_streaming", cfg.NonStreaming), Observer: m}
+	logger.Info("inference header policy", "streaming_timeout", cfg.Streaming.Timeout.String(), "streaming_retries", cfg.Streaming.Retries, "non_streaming_timeout", cfg.NonStreaming.Timeout.String(), "non_streaming_retries", cfg.NonStreaming.Retries)
+	if len(inherited) > 0 {
+		logger.Warn("inference inherits global header settings", "settings", inherited)
+	}
+	return result
 }

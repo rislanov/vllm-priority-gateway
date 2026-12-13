@@ -68,9 +68,14 @@ func (f *staleThenAdmit) Acquire(_ context.Context, request coordination.Admissi
 	}}, nil
 }
 
-type captureModelForwarder struct{ model string }
+type captureModelForwarder struct {
+	streaming bool
+
+	model string
+}
 
 func (f *captureModelForwarder) Forward(_ context.Context, _ http.ResponseWriter, request proxy.Request) proxy.Result {
+	f.streaming = request.Streaming
 	var payload struct {
 		Model string `json:"model"`
 	}
@@ -143,10 +148,13 @@ func TestServiceStaleConfigurationRebuildsUpstreamPayload(t *testing.T) {
 		Now: func() time.Time { return poolTestNow },
 	})
 	_, _, apiErr := service.Forward(context.Background(), httptest.NewRecorder(), gateway.ForwardRequest{
-		Method: http.MethodPost, Path: "/v1/completions", Headers: make(http.Header), Body: []byte(`{"model":"public-model"}`), APIKey: rawKey,
+		Method: http.MethodPost, Path: "/v1/completions", Headers: make(http.Header), Body: []byte(`{"model":"public-model","stream":true}`), APIKey: rawKey,
 	})
 	if apiErr != nil {
 		t.Fatal(apiErr)
+	}
+	if !forwarder.streaming {
+		t.Fatal("streaming mode lost during forwarding")
 	}
 	if forwarder.model != "new-upstream" {
 		t.Fatalf("forwarded model = %q after refresh, want new-upstream", forwarder.model)

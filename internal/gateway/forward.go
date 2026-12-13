@@ -96,6 +96,7 @@ func invokePanicCleanup(cleanup func()) {
 }
 
 type resolvedForwardRequest struct {
+	streaming         bool
 	client            domain.Client
 	pool              domain.ModelPool
 	snapshot          *registry.Snapshot
@@ -174,14 +175,18 @@ func (s *Service) prepareForwardPayload(request ForwardRequest, resolved resolve
 	resolved.tokenAdmission.Enabled = policy.Enabled
 	resolved.tokenReservation = coordination.TokenReservation{}
 
-	payload, err := forceStreamingUsage(prepared.Payload, request.Path)
+	payload, streaming, err := forceStreamingUsage(prepared.Payload, request.Path)
 	if err != nil {
+		if errors.Is(err, errInvalidStream) {
+			return resolved, invalidRequest(errInvalidStream.Error())
+		}
 		return resolved, invalidRequest("Failed to encode the upstream request")
 	}
 	payload, err = replaceModel(payload, resolved.pool.UpstreamModelName)
 	if err != nil {
 		return resolved, invalidRequest("Failed to encode the upstream model")
 	}
+	resolved.streaming = streaming
 	resolved.payload = payload
 	return resolved, nil
 }
@@ -388,7 +393,8 @@ func (s *Service) Forward(
 	stripSessionAffinityHeaders(headers)
 	headers.Del("Authorization")
 	proxyRequest := proxy.Request{
-		Method: request.Method, Path: request.Path, Headers: headers, Body: resolved.payload,
+		Streaming: resolved.streaming,
+		Method:    request.Method, Path: request.Path, Headers: headers, Body: resolved.payload,
 		RequestID: request.RequestID, Priority: resolved.client.VLLMPriority, Target: target,
 	}
 	proxyRequest.SelectAlternate = selector.selectTarget

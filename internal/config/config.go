@@ -14,7 +14,14 @@ import (
 
 type LookupFunc func(string) (string, bool)
 
+type HeaderPolicy struct {
+	Timeout                        time.Duration
+	Retries                        int
+	InheritTimeout, InheritRetries bool
+}
+
 type Config struct {
+	Streaming, NonStreaming           HeaderPolicy
 	EmergencyTokenization             coordination.TokenizationPolicy
 	AdmissionEstimateTimeout          time.Duration
 	AdmissionEstimateMaxResponseBytes int64
@@ -295,6 +302,12 @@ func (c *Config) loadTransport(lookup LookupFunc) error {
 	if c.ResponseHeaderTimeoutRetries < 0 || c.ResponseHeaderTimeoutRetries > 8 {
 		return errors.New("LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES must be between 0 and 8")
 	}
+	if c.Streaming, err = c.headerPolicy(lookup, "STREAMING", 30*time.Second, 1); err != nil {
+		return err
+	}
+	if c.NonStreaming, err = c.headerPolicy(lookup, "NON_STREAMING", 5*time.Minute, 0); err != nil {
+		return err
+	}
 	if c.ShutdownGracePeriod, err = durationValue(lookup, "LLMGW_SHUTDOWN_GRACE_PERIOD", c.ShutdownGracePeriod); err != nil {
 		return err
 	}
@@ -546,4 +559,34 @@ func (c Config) validateDatabaseProfile() error {
 		return fmt.Errorf("unsupported LLMGW_DATABASE_DRIVER %q", c.DatabaseDriver)
 	}
 	return nil
+}
+
+func (c Config) headerPolicy(lookup LookupFunc, mode string, timeout time.Duration, retries int) (HeaderPolicy, error) {
+	const global = "LLMGW_RESPONSE_HEADER_TIMEOUT"
+	key := "LLMGW_" + mode + "_RESPONSE_HEADER_TIMEOUT"
+	_, hasTimeout := lookup(global)
+	_, hasRetries := lookup(global + "_RETRIES")
+	_, overrideTimeout := lookup(key)
+	_, overrideRetries := lookup(key + "_RETRIES")
+	if hasTimeout {
+		timeout = c.ResponseHeaderTimeout
+	}
+	if hasRetries {
+		retries = c.ResponseHeaderTimeoutRetries
+	}
+	timeout, err := durationValue(lookup, key, timeout)
+	if err != nil {
+		return HeaderPolicy{}, err
+	}
+	if timeout <= 0 {
+		return HeaderPolicy{}, fmt.Errorf("%s must be positive", key)
+	}
+	retries, err = intValue(lookup, key+"_RETRIES", retries)
+	if err != nil {
+		return HeaderPolicy{}, err
+	}
+	if retries < 0 || retries > 8 {
+		return HeaderPolicy{}, fmt.Errorf("%s_RETRIES must be between 0 and 8", key)
+	}
+	return HeaderPolicy{Timeout: timeout, Retries: retries, InheritTimeout: hasTimeout && !overrideTimeout, InheritRetries: hasRetries && !overrideRetries}, nil
 }

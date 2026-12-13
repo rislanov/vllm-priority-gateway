@@ -70,6 +70,9 @@ func TestStreamingUsageIsForcedOnlyForSupportedStreamingEndpoints(t *testing.T) 
 				t.Fatalf("Forward() API error = %+v", apiErr)
 			}
 
+			if forwarder.Request().Streaming != strings.Contains(test.body, `"stream":true`) {
+				t.Fatal("wrong inference mode")
+			}
 			var got map[string]any
 			if err := json.Unmarshal(forwarder.Request().Body, &got); err != nil {
 				t.Fatalf("decode upstream body: %v", err)

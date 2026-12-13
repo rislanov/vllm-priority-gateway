@@ -54,11 +54,14 @@ func TestRetrySelectionUsesCurrentRegistryAndTime(t *testing.T) {
 
 	_, _, apiErr := service.Forward(context.Background(), response, gateway.ForwardRequest{
 		Method: http.MethodPost, Path: "/v1/completions", Headers: make(http.Header),
-		Body: []byte(`{"model":"public-model"}`), APIKey: rawKey,
+		Body: []byte(`{"model":"public-model","stream":true}`), APIKey: rawKey,
 	})
 
 	if apiErr != nil {
 		t.Fatalf("Forward() API error = %+v", apiErr)
+	}
+	if !forwarder.streaming {
+		t.Fatal("streaming mode lost during forwarding")
 	}
 	if forwarder.initialBackend != 20 {
 		t.Fatalf("initial backend = %d, want 20", forwarder.initialBackend)
@@ -780,6 +783,8 @@ func (r *recordingRuntime) Inflight(backendID int64) int {
 }
 
 type retryProbeForwarder struct {
+	streaming bool
+
 	beforeAlternate  func()
 	initialBackend   int64
 	alternateBackend int64
@@ -805,6 +810,7 @@ func (f *revokingRetryForwarder) Forward(_ context.Context, _ http.ResponseWrite
 }
 
 func (f *retryProbeForwarder) Forward(_ context.Context, writer http.ResponseWriter, request proxy.Request) proxy.Result {
+	f.streaming = request.Streaming
 	f.initialBackend = request.Target.Backend.ID
 	request.Target.Complete(domain.InferenceFailure)
 	f.beforeAlternate()

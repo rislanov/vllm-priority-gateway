@@ -352,3 +352,43 @@ func TestResponseHeaderTimeoutRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestHeaderPolicyMatrix(t *testing.T) {
+	const g = "LLMGW_RESPONSE_HEADER_TIMEOUT"
+	const s = "LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT"
+	const n = "LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT"
+	const r = "_RETRIES"
+	for _, tc := range []struct {
+		values map[string]string
+		st, nt time.Duration
+		sr, nr int
+	}{
+		{nil, 30 * time.Second, 5 * time.Minute, 1, 0},
+		{map[string]string{g: "45s"}, 45 * time.Second, 45 * time.Second, 1, 0},
+		{map[string]string{g + r: "0"}, 30 * time.Second, 5 * time.Minute, 0, 0},
+		{map[string]string{g: "30s", g + r: "1"}, 30 * time.Second, 30 * time.Second, 1, 1},
+		{map[string]string{g: "1m", g + r: "8", s + r: "0", n: "7m"}, time.Minute, 7 * time.Minute, 0, 8},
+		{map[string]string{s: "2s", n + r: "8"}, 2 * time.Second, 5 * time.Minute, 1, 8},
+	} {
+		env := validEnvironment()
+		for k, v := range tc.values {
+			env[k] = v
+		}
+		c, err := config.Load(lookup(env))
+		if err != nil || c.Streaming.Timeout != tc.st || c.NonStreaming.Timeout != tc.nt || c.Streaming.Retries != tc.sr || c.NonStreaming.Retries != tc.nr {
+			t.Fatalf("%v: %+v %+v %v", tc.values, c.Streaming, c.NonStreaming, err)
+		}
+	}
+	for _, key := range []string{g, s, n} {
+		for suffix, invalid := range map[string][]string{"": {"", "bad", "0s", "-1s"}, r: {"", "1.2", "-1", "9"}} {
+			for _, v := range invalid {
+				env := validEnvironment()
+				env[s], env[n], env[s+r], env[n+r] = "1s", "1s", "0", "0"
+				env[key+suffix] = v
+				if _, err := config.Load(lookup(env)); err == nil {
+					t.Errorf("accepted %s=%q", key+suffix, v)
+				}
+			}
+		}
+	}
+}
