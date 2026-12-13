@@ -319,7 +319,7 @@ func newGatewayApplication(
 	adminService, err := httpapi.NewAdminService(httpapi.AdminDependencies{
 		Store: database, Analytics: database, Registry: registryValue, Runtime: manager,
 		HMACSecret: cfg.APIKeyHMACSecret, Random: rand.Reader, MutationsAllowed: adminMutationsAllowed,
-		AnalyticsRetention: analyticsRetention,
+		AnalyticsRetention: analyticsRetention, RecorderSnapshot: requestRecorder.Snapshot,
 	})
 	if err != nil {
 		return nil, err

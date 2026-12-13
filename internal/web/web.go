@@ -34,20 +34,21 @@ type pageData struct {
 }
 
 type analyticsPage struct {
-	Dataset        analytics.Dataset
-	Requests       analytics.RequestPage
-	FromValue      string
-	ToValue        string
-	FromCanonical  string
-	ToCanonical    string
-	SeriesFrom     string
-	SeriesTo       string
-	EarlierCleanup bool
-	ClientID       string
-	ModelPoolID    string
-	UsageAvailable string
-	HasCacheSeries bool
-	Limit          int
+	Dropped, Failed uint64
+	Dataset         analytics.Dataset
+	Requests        analytics.RequestPage
+	FromValue       string
+	ToValue         string
+	FromCanonical   string
+	ToCanonical     string
+	SeriesFrom      string
+	SeriesTo        string
+	EarlierCleanup  bool
+	ClientID        string
+	ModelPoolID     string
+	UsageAvailable  string
+	HasCacheSeries  bool
+	Limit           int
 	// These links omit the leading slash, which is fixed in the templates.
 	CSVURL       string
 	Presets      []analyticsPreset
@@ -188,6 +189,9 @@ func (h *Handler) analytics(writer http.ResponseWriter, request *http.Request) {
 	}
 	data := pageData{Title: "Usage analytics", Active: "Analytics"}
 	data.Analytics = buildAnalyticsPage(query, dataset, requests)
+	snapshot := h.service.RecorderSnapshot()
+	data.Analytics.Dropped = snapshot.QueueFull + snapshot.Closed
+	data.Analytics.Failed = snapshot.Failed
 	h.render(writer, request, "analytics", data, http.StatusOK)
 }
 

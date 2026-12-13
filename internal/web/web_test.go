@@ -1010,7 +1010,7 @@ func newLegacyPoolWebFixture(t *testing.T) http.Handler {
 	return newWebFixtureWithPoolLimit(t, nil, nil, domain.MaxPoolGatewayInflight+1)
 }
 
-func newWebFixtureWithPoolLimit(t *testing.T, records []analytics.RequestRecord, queryStore analytics.QueryStore, poolLimit int) http.Handler {
+func newWebFixtureWithPoolLimit(t *testing.T, records []analytics.RequestRecord, queryStore analytics.QueryStore, poolLimit int, snapshots ...func() analytics.RecorderSnapshot) http.Handler {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "gateway.db")
 	database, err := store.Open(context.Background(), path)
@@ -1066,8 +1066,12 @@ func newWebFixtureWithPoolLimit(t *testing.T, records []analytics.RequestRecord,
 	if queryStore == nil {
 		queryStore = database
 	}
+	var snapshot func() analytics.RecorderSnapshot
+	if len(snapshots) > 0 {
+		snapshot = snapshots[0]
+	}
 	service, err := httpapi.NewAdminService(httpapi.AdminDependencies{
-		Store: database, Analytics: queryStore, Registry: registryValue, Runtime: webRuntime{},
+		RecorderSnapshot: snapshot, Store: database, Analytics: queryStore, Registry: registryValue, Runtime: webRuntime{},
 		HMACSecret: []byte(strings.Repeat("h", 32)), Random: bytes.NewReader(bytes.Repeat([]byte{4}, 4096)),
 		Now: func() time.Time { return time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC) },
 	})
@@ -1357,4 +1361,26 @@ func nodeAttr(node *html.Node, name string) string {
 		}
 	}
 	return ""
+}
+
+func TestLocalLossWarning(t *testing.T) {
+	var snapshot analytics.RecorderSnapshot
+	replica := newWebFixtureWithPoolLimit(t, nil, nil, 17, func() analytics.RecorderSnapshot { return snapshot })
+	clean := newAnalyticsWebFixture(t)
+	check := func(handler http.Handler, warn bool) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/admin/analytics", nil))
+		body := w.Body.String()
+		if !strings.Contains(body, "best effort") || strings.Contains(body, "dropped 127 usage records") != warn || strings.Contains(body, "Writes affecting 5 records") != warn {
+			t.Fatalf("unexpected warning, status %d", w.Code)
+		}
+	}
+	check(replica, false)
+	snapshot = analytics.RecorderSnapshot{QueueFull: 125, Closed: 2, Failed: 5, Depth: 1024}
+	check(replica, true)
+	snapshot.Depth = 0
+	check(clean, false)
+	check(replica, true)
+	snapshot = analytics.RecorderSnapshot{}
+	check(replica, false)
 }

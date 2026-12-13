@@ -6,6 +6,12 @@
   </div>
   <div><a class="button" href="/{{.Analytics.CSVURL}}">Download CSV</a><small class="csv-timezone">CSV timestamps: UTC</small></div>
 </section>
+<p>Reports and CSV exports are best effort and may be incomplete. Each request can reach a different replica.</p>
+{{if or .Analytics.Dropped .Analytics.Failed}}
+<p role="status" class="notice">Since startup, this replica has dropped {{.Analytics.Dropped}} usage records.
+Writes affecting {{.Analytics.Failed}} records reported errors. Some may have been saved.
+These counts cover all dates and filters.</p>
+{{end}}
 
 <section class="analytics-filters" aria-labelledby="analytics-filter-title">
   <div class="filter-heading">

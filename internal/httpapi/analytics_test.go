@@ -942,3 +942,29 @@ func (w *failingAnalyticsResponseWriter) Write(value []byte) (int, error) {
 }
 
 func (w *failingAnalyticsResponseWriter) Flush() {}
+
+func TestExportGenerationBudget(t *testing.T) {
+	stub := &analyticsQueryStoreStub{}
+	stub.stream = func(ctx context.Context, _ analytics.Filter, yield func(analytics.RequestRecord) error) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 2*time.Minute || time.Until(deadline) < time.Minute {
+			t.Fatal(deadline)
+		}
+		for i := range 100000 {
+			if err := yield(analytics.RequestRecord{ID: int64(i), RequestID: "sample", ModelName: "model", OccurredAt: time.Unix(1, 0)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	h := newAnalyticsHandler(t, stub, time.Now)
+	req := httptest.NewRequest("GET", "/admin/api/analytics/export.csv", nil)
+	req.SetBasicAuth(adminUser, adminPassword)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 || bytes.Count(w.Body.Bytes(), []byte("\n")) != 100001 {
+		t.Fatal(w.Code)
+	}
+	t.Logf("100k rows %d bytes in %s", w.Body.Len(), time.Since(start))
+}
