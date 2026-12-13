@@ -43,6 +43,7 @@ type AdminRuntime interface {
 
 type AdminDependencies struct {
 	Store              AdminStore
+	RecorderSnapshot   func() analytics.RecorderSnapshot
 	Analytics          analytics.QueryStore
 	Registry           AdminRegistry
 	Runtime            AdminRuntime
@@ -55,6 +56,7 @@ type AdminDependencies struct {
 
 type AdminService struct {
 	store              AdminStore
+	recorderSnapshot   func() analytics.RecorderSnapshot
 	analytics          analytics.QueryStore
 	registry           AdminRegistry
 	runtime            AdminRuntime
@@ -86,7 +88,8 @@ func NewAdminService(dependencies AdminDependencies) (*AdminService, error) {
 		now = time.Now
 	}
 	return &AdminService{
-		store: dependencies.Store, analytics: dependencies.Analytics, registry: dependencies.Registry, runtime: dependencies.Runtime,
+		recorderSnapshot: dependencies.RecorderSnapshot,
+		store:            dependencies.Store, analytics: dependencies.Analytics, registry: dependencies.Registry, runtime: dependencies.Runtime,
 		hmacSecret: append([]byte(nil), dependencies.HMACSecret...), random: randomSource, now: now,
 		mutationsAllowed: dependencies.MutationsAllowed, analyticsRetention: dependencies.AnalyticsRetention,
 	}, nil
@@ -787,4 +790,11 @@ func writeAdminJSON(writer http.ResponseWriter, status int, value any) {
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(value)
+}
+
+func (s *AdminService) RecorderSnapshot() analytics.RecorderSnapshot {
+	if s.recorderSnapshot == nil {
+		return analytics.RecorderSnapshot{}
+	}
+	return s.recorderSnapshot()
 }

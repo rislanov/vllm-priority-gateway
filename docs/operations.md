@@ -326,3 +326,21 @@ Crashes and forced shutdowns can lose buffered records without a counter update.
 Recovery cannot reconstruct missing records. Totals, charts, CSV exports and
 cost estimates can have gaps even after health recovers. Drain HTTP before
 shutdown. Older replicas can still block and lack the drop counters.
+
+### Analytics dashboard and export limits
+
+“Reports and CSV exports are best effort and may be incomplete.” The warning
+counts drops and records in failed writes since this replica started, across
+all filters. A failed write may have committed. Other replicas and earlier
+processes can have different counts. Retention limits detail independently.
+Interactive queries have 30 seconds and CSV generation has two minutes or
+the remaining request deadline, whichever is shorter. Local filesystem calls
+may run longer. Two export slots per handler cover spooling and download.
+Delivery uses the original request context after releasing database resources.
+
+For one deployment alert on `sum(increase(llmgw_usage_dropped_total[5m])) > 0`
+and separately on `sum(increase(llmgw_usage_persistence_failures_total[5m])) > 0`.
+Scope both selectors by deployment for shared monitoring. Alert when
+`llmgw_usage_queue_depth / llmgw_usage_queue_capacity > 0.8` lasts five minutes.
+Canary on a compatible schema and compare Critical latency and counters per
+replica before expanding. Follow the schema 8 maintenance procedure separately.

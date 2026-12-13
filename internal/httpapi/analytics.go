@@ -17,6 +17,8 @@ import (
 )
 
 const (
+	analyticsReadTimeout                 = 30 * time.Second
+	analyticsExportTimeout               = 2 * time.Minute
 	defaultAnalyticsLimit                = 100
 	maximumAnalyticsLimit                = 500
 	maximumConcurrentAnalyticsCSVExports = 2
@@ -55,11 +57,15 @@ func (s *AdminService) ParseAnalyticsQuery(values url.Values) (AnalyticsQuery, e
 
 // Analytics returns the aggregate dataset for a validated filter.
 func (s *AdminService) Analytics(ctx context.Context, filter analytics.Filter) (analytics.Dataset, error) {
+	ctx, cancel := context.WithTimeout(ctx, analyticsReadTimeout)
+	defer cancel()
 	return s.analytics.Analytics(ctx, filter)
 }
 
 // UsageRequests returns a bounded request-ledger page for a validated query.
 func (s *AdminService) UsageRequests(ctx context.Context, query AnalyticsQuery) (analytics.RequestPage, error) {
+	ctx, cancel := context.WithTimeout(ctx, analyticsReadTimeout)
+	defer cancel()
 	return s.analytics.UsageRequests(ctx, query.Filter, query.Limit, query.Offset)
 }
 
@@ -69,6 +75,8 @@ func (s *AdminService) AnalyticsDashboard(
 	ctx context.Context,
 	query AnalyticsQuery,
 ) (analytics.Dataset, analytics.RequestPage, error) {
+	ctx, cancel := context.WithTimeout(ctx, analyticsReadTimeout)
+	defer cancel()
 	return s.analytics.AnalyticsDashboard(ctx, query.Filter, query.Limit, query.Offset)
 }
 
@@ -79,7 +87,14 @@ func (s *AdminService) StreamUsageRequests(
 	query AnalyticsQuery,
 	yield func(analytics.RequestRecord) error,
 ) error {
-	return s.analytics.StreamUsageRequests(ctx, query.Filter, yield)
+	ctx, cancel := context.WithTimeout(ctx, analyticsExportTimeout)
+	defer cancel()
+	return s.analytics.StreamUsageRequests(ctx, query.Filter, func(record analytics.RequestRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return yield(record)
+	})
 }
 
 func parseAnalyticsQuery(values url.Values, now time.Time) (AnalyticsQuery, error) {
@@ -240,6 +255,8 @@ func analyticsCSVHandler(service *AdminService) http.HandlerFunc {
 		}
 		defer releaseExportSlot()
 
+		generation, cancel := context.WithTimeout(request.Context(), analyticsExportTimeout)
+		defer cancel()
 		exportFile, err := os.CreateTemp("", "llmgw-usage-analytics-*.csv")
 		if err != nil {
 			writeAnalyticsExportError(writer, request)
@@ -261,10 +278,7 @@ func analyticsCSVHandler(service *AdminService) http.HandlerFunc {
 			writeAnalyticsExportError(writer, request)
 			return
 		}
-		err = service.StreamUsageRequests(request.Context(), query, func(record analytics.RequestRecord) error {
-			if err := request.Context().Err(); err != nil {
-				return err
-			}
+		err = service.StreamUsageRequests(generation, query, func(record analytics.RequestRecord) error {
 			return writeAnalyticsCSVRecord(csvWriter, record)
 		})
 		if err != nil {
@@ -281,6 +295,11 @@ func analyticsCSVHandler(service *AdminService) http.HandlerFunc {
 			return
 		}
 
+		if generation.Err() != nil {
+			writeAnalyticsExportError(writer, request)
+			return
+		}
+		cancel()
 		writer.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		writer.Header().Set("Content-Disposition", `attachment; filename="usage-analytics.csv"`)
 		writer.WriteHeader(http.StatusOK)
