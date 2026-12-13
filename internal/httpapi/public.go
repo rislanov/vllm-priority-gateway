@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +12,7 @@ import (
 )
 
 type PublicHandler struct {
+	active     sync.Map // gateway-generated IDs of live inference handlers
 	service    *gateway.Service
 	bodyLimit  int64
 	generateID IDGenerator
@@ -128,6 +130,13 @@ func (h *PublicHandler) forward(writer http.ResponseWriter, request *http.Reques
 		h.completePublic(started, gateway.RequestEvent{Status: http.StatusInternalServerError, Reason: "internal_error"})
 		return
 	}
+	if _, duplicate := h.active.LoadOrStore(requestID, struct{}{}); duplicate {
+		err := h.service.UnavailableError()
+		writeGatewayError(writer, err)
+		h.completePublic(started, gateway.RequestEvent{RequestID: requestID, Status: err.HTTPStatus, Reason: err.Code, DecisionReason: err.DecisionReason})
+		return
+	}
+	defer h.active.Delete(requestID)
 	var reservation gateway.ResponseCompleteReservation
 	defer func() { h.service.ResponseComplete(reservation) }()
 	var gatewayError *gateway.APIError

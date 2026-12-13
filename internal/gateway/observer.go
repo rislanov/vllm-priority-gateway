@@ -99,7 +99,7 @@ type CoordinationEmergencyObserver interface {
 }
 
 // ResponseCompleteReservation is an opaque, in-memory lifecycle handle. The
-// gateway stages the enriched event through the handle that reserved capacity;
+// gateway stages the enriched event through the handle for this lifecycle;
 // it must never be added to durable records, API responses, logs, or metrics.
 type ResponseCompleteReservation interface {
 	StageResponseComplete(RequestEvent)

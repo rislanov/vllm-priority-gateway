@@ -41,33 +41,31 @@ type Recorder struct {
 	logger    *slog.Logger
 	settings  recorderSettings
 
-	ctx          context.Context
-	cancel       context.CancelFunc
-	events       chan RequestRecord
-	permits      chan struct{}
-	intakeClosed chan struct{}
-	done         chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	events chan RequestRecord
 
-	mu             sync.Mutex
-	accepting      bool
-	pending        map[*completionReservation]RequestRecord
-	reserved       map[string]*completionReservation
-	lifecycles     sync.WaitGroup
-	closeOnce      sync.Once
-	lastErr        error
-	writerHealthy  atomic.Bool
-	cleanupHealthy atomic.Bool
+	done chan struct{}
+
+	mu        sync.Mutex
+	accepting bool
+
+	closeOnce                 sync.Once
+	lastErr                   error
+	queueFull, closed, failed atomic.Uint64
+	writerHealthy             atomic.Bool
+	cleanupHealthy            atomic.Bool
 }
 
 type recorderSettings struct {
-	queueCapacity    int
-	batchSize        int
-	flush            <-chan time.Time
-	cleanup          <-chan time.Time
-	now              func() time.Time
-	logger           *slog.Logger
-	stopTimers       func()
-	beforeEnqueue    func()
+	queueCapacity int
+	batchSize     int
+	flush         <-chan time.Time
+	cleanup       <-chan time.Time
+	now           func() time.Time
+	logger        *slog.Logger
+	stopTimers    func()
+
 	afterDequeue     func()
 	onStart          func()
 	afterCleanupTick func()
@@ -78,6 +76,9 @@ type recorderSettings struct {
 type completionReservation struct {
 	recorder  *Recorder
 	requestID string
+	self      *completionReservation
+	terminal  bool
+	staged    *RequestRecord
 }
 
 // NewRecorder starts independent writer and retention-cleanup workers.
@@ -123,8 +124,8 @@ func newRecorder(store RecordStore, retention time.Duration, onFailure func(), s
 	recorder := &Recorder{
 		store: store, retention: retention, onFailure: onFailure, logger: settings.logger, settings: settings,
 		ctx: ctx, cancel: cancel, events: make(chan RequestRecord, settings.queueCapacity),
-		permits: make(chan struct{}, settings.queueCapacity), intakeClosed: make(chan struct{}), done: make(chan struct{}),
-		accepting: true, pending: make(map[*completionReservation]RequestRecord), reserved: make(map[string]*completionReservation),
+		done:      make(chan struct{}),
+		accepting: true,
 	}
 	recorder.writerHealthy.Store(true)
 	recorder.cleanupHealthy.Store(true)
@@ -135,131 +136,75 @@ func newRecorder(store RecordStore, retention time.Duration, onFailure func(), s
 func (*Recorder) ClientInflight(gateway.InflightEvent, int)  {}
 func (*Recorder) BackendInflight(gateway.InflightEvent, int) {}
 
-// ReserveResponseComplete acquires bounded capacity before response generation.
-func (r *Recorder) ReserveResponseComplete(
-	ctx context.Context,
-	requestID string,
-) (gateway.ResponseCompleteReservation, func(), bool) {
-	if requestID == "" || ctx.Err() != nil {
-		return nil, nil, false
-	}
-	r.mu.Lock()
-	if !r.accepting || r.reserved[requestID] != nil || ctx.Err() != nil {
-		r.mu.Unlock()
-		return nil, nil, false
-	}
-	r.mu.Unlock()
-
-	select {
-	case r.permits <- struct{}{}:
-	case <-ctx.Done():
-		return nil, nil, false
-	case <-r.intakeClosed:
-		return nil, nil, false
-	}
-
-	r.mu.Lock()
-	if !r.accepting || r.reserved[requestID] != nil || ctx.Err() != nil {
-		r.mu.Unlock()
-		<-r.permits
-		return nil, nil, false
-	}
-	reservation := &completionReservation{recorder: r, requestID: requestID}
-	r.reserved[requestID] = reservation
-	r.lifecycles.Add(1)
-	r.mu.Unlock()
-	var once sync.Once
-	return reservation, func() {
-		once.Do(func() {
-			r.mu.Lock()
-			if r.reserved[requestID] != reservation {
-				r.mu.Unlock()
-				return
-			}
-			delete(r.reserved, requestID)
-			delete(r.pending, reservation)
-			r.mu.Unlock()
-			<-r.permits
-			r.lifecycles.Done()
-		})
-	}, true
+// RecorderSnapshot contains local process totals and current queue occupancy.
+type RecorderSnapshot struct {
+	QueueFull, Closed, Failed uint64
+	Depth, Capacity           int
 }
 
-// Complete intentionally leaves generic observer delivery side-effect free.
-// Reserved metadata is staged only through its opaque lifecycle handle.
+func (r *Recorder) Snapshot() RecorderSnapshot {
+	return RecorderSnapshot{QueueFull: r.queueFull.Load(), Closed: r.closed.Load(), Failed: r.failed.Load(), Depth: len(r.events), Capacity: cap(r.events)}
+}
+
+// ReserveResponseComplete creates a handle independent of writer capacity.
+func (r *Recorder) ReserveResponseComplete(ctx context.Context, id string) (gateway.ResponseCompleteReservation, func(), bool) {
+	if id == "" || ctx.Err() != nil {
+		return nil, nil, false
+	}
+	h := &completionReservation{recorder: r, requestID: id}
+	h.self = h
+	return h, func() { r.mu.Lock(); h.terminal = true; h.staged = nil; r.mu.Unlock() }, true
+}
+
 func (*Recorder) Complete(gateway.RequestEvent) {}
 
-// StageResponseComplete stages metadata only through the reservation that owns
-// the corresponding bounded slot.
-func (reservation *completionReservation) StageResponseComplete(event gateway.RequestEvent) {
-	if reservation == nil || reservation.recorder == nil || event.RequestID != reservation.requestID ||
-		event.ClientID <= 0 || event.ModelPoolID <= 0 {
+func (h *completionReservation) StageResponseComplete(e gateway.RequestEvent) {
+	if h == nil || h.self != h || h.recorder == nil || e.RequestID != h.requestID || e.ClientID <= 0 || e.ModelPoolID <= 0 {
 		return
 	}
-	record := requestRecord(event)
-	r := reservation.recorder
+	record := requestRecord(e)
+	h.recorder.mu.Lock()
+	defer h.recorder.mu.Unlock()
+	if !h.terminal && h.staged == nil {
+		h.staged = &record
+	}
+}
 
+func (r *Recorder) ResponseComplete(handle gateway.ResponseCompleteReservation) {
+	h, ok := handle.(*completionReservation)
+	if !ok || h == nil || h.self != h || h.recorder != r {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.reserved[reservation.requestID] != reservation {
+	if h.terminal {
 		return
 	}
-	r.pending[reservation] = record
-}
-
-// ResponseComplete hands a staged record to the bounded worker queue without
-// waiting for capacity; the successful reservation already owns that slot.
-func (r *Recorder) ResponseComplete(handle gateway.ResponseCompleteReservation) {
-	reservation, ok := handle.(*completionReservation)
-	if !ok || reservation.recorder != r {
+	h.terminal = true
+	record := h.staged
+	h.staged = nil
+	if record == nil {
 		return
 	}
-	r.mu.Lock()
-	reserved := r.reserved[reservation.requestID] == reservation
-	if reserved {
-		delete(r.reserved, reservation.requestID)
-	}
-	record, exists := r.pending[reservation]
-	if exists {
-		delete(r.pending, reservation)
-	}
-	if !reserved {
-		r.mu.Unlock()
+	if !r.accepting {
+		r.closed.Add(1)
 		return
 	}
-	if !exists {
-		r.mu.Unlock()
-		<-r.permits
-		r.lifecycles.Done()
-		return
-	}
-	r.mu.Unlock()
-	defer r.lifecycles.Done()
-
-	if r.settings.beforeEnqueue != nil {
-		r.settings.beforeEnqueue()
-	}
-	// Queued records retain their permits until the writer dequeues them. This
-	// lifecycle still owns one, so at most capacity-1 records can be queued.
 	select {
-	case r.events <- record:
+	case r.events <- *record:
 	default:
-		panic("analytics recorder completion reservation invariant violated")
+		r.queueFull.Add(1)
 	}
 }
 
-// Close stops intake, drains accepted sends, and waits for the final batch.
+// Close stops intake, drains only queued records, and waits for the final batch.
 // When ctx expires it cancels in-progress storage calls and returns ctx.Err().
 func (r *Recorder) Close(ctx context.Context) error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
 		r.accepting = false
-		close(r.intakeClosed)
+		close(r.events)
 		r.mu.Unlock()
-		go func() {
-			r.lifecycles.Wait()
-			close(r.events)
-		}()
 	})
 
 	select {
@@ -307,7 +252,7 @@ func (r *Recorder) run() {
 				return
 			}
 			batch = append(batch, record)
-			<-r.permits
+
 			if r.settings.afterDequeue != nil {
 				r.settings.afterDequeue()
 			}
@@ -354,11 +299,12 @@ func (r *Recorder) flush(records []RequestRecord) {
 	}
 	batch := append([]RequestRecord(nil), records...)
 	// Storage may wait on a remote connection or a database lock indefinitely.
-	// Bound that wait so the writer keeps draining the inference reservation
+	// Bound that wait so the writer keeps draining the completed record
 	// queue even while PostgreSQL is unavailable.
 	ctx, cancel := context.WithTimeout(r.ctx, recorderWriteTimeout)
 	defer cancel()
 	if err := r.store.InsertUsageBatch(ctx, batch); err != nil {
+		r.failed.Add(uint64(len(batch)))
 		r.writerHealthy.Store(false)
 		r.lastErr = err
 		if r.onFailure != nil {

@@ -310,3 +310,19 @@ Normal estimation shares client RPM and concurrency and backend concurrency with
 To enable a live pool, stop sending it new requests and let active legacy leases drain across replicas. With active legacy leases, a newly enabled pool returns retryable 503 `token_policy_transition`. During a recoverable coordination outage, High and Critical may still use the configured replica-local emergency caps. Each enabled pool also has a per-replica emergency token budget. A zero override inherits the pool cap. Emergency estimation uses independent local client/backend concurrency and client RPM with burst one. Emergency reservations stay local through recovery, so shared and emergency outstanding work can overlap.
 
 Monitor `llmgw_admission_outstanding_tokens{pool_id,mode}` and the `llmgw_admission_*` histograms and counters for estimated, reserved and actual tokens, preflight latency, unknown usage, underestimates, and budget rejection scope. The PostgreSQL normal gauge reflects the latest sampled shared state. Use a single fresh sample or deduplicate by pool across replicas. Sum emergency samples across replicas when measuring local reservations in aggregate. The lifecycle event counter is best effort across database or process failures. Use the gauge and coordinator state to reconcile outstanding capacity.
+
+## Best-effort usage recording
+
+Open responses no longer reserve analytics capacity. Each replica queues up to
+1,024 completed records and writes batches of up to 64. Inference continues
+when the queue fills or intake closes. Check `llmgw_usage_dropped_total`
+by reason (`queue_full` or `closed`) and compare `llmgw_usage_queue_depth`
+with `llmgw_usage_queue_capacity`. Drops alone do not change readiness.
+Failed writes increment `llmgw_usage_persistence_failures_total`. Writer and
+cleanup failures degrade analytics health until the affected worker succeeds.
+A parse failure can leave token counts unknown in a recorded request.
+
+Crashes and forced shutdowns can lose buffered records without a counter update.
+Recovery cannot reconstruct missing records. Totals, charts, CSV exports and
+cost estimates can have gaps even after health recovers. Drain HTTP before
+shutdown. Older replicas can still block and lack the drop counters.
