@@ -20,6 +20,16 @@ history and totals even when inference succeeds. Failed batches are logged
 and counted in `llmgw_usage_persistence_failures_total` without automatic
 retry. Monitor this counter and `components.analytics` in `/readyz`.
 
+## Inference header waits
+
+Streaming keeps 30s and one header retry. Batch now defaults to 5m and no
+header retries. Explicit globals still apply independently. Remove old
+`LLMGW_RESPONSE_HEADER_TIMEOUT=30s` and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES=1`
+pins, check mode overrides, recreate containers and verify startup logs to
+adopt the new defaults. Keep both pins for the old policy during rollout.
+Top-level `stream` must be boolean or absent. Clients sending null or strings
+receive HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-header-timeouts).
+
 ## Upgrading from schema 7
 
 1. Record the current image and settings. Keep coordination settings unchanged

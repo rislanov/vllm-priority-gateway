@@ -866,7 +866,7 @@ Automatic HTTP retries for LLM generation must be extremely conservative.
 
 ## Allowed
 
-After a response-header timeout, retry on a distinct eligible backend while the total retries so far are below `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES` (0–8, default 1). Other retryable transport or body-read failures allow a retry only on the initial attempt. All retries require an active request context and the following condition:
+After a response-header timeout, retry on a distinct eligible backend while the total retries so far are below the selected mode limit (0–8). Streaming defaults to 30s and one retry. Non-streaming defaults to 5m and zero retries. Resolve each mode-specific field before its explicit global fallback (`LLMGW_RESPONSE_HEADER_TIMEOUT` or `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES`) and then the default. See the [mode matrix](operations.md#inference-header-timeouts). Other retryable transport or body-read failures allow a retry only on the initial attempt. All retries require an active request context and the following condition:
 
 ```text
 not a single response byte

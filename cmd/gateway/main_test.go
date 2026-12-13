@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1515,4 +1517,98 @@ func (s *shutdownServerStub) Close() error {
 func (s *keyUsageRegistryStub) MarkKeyUsed(keyID int64, usedAt time.Time) bool {
 	s.keyID, s.usedAt = keyID, usedAt
 	return true
+}
+
+func TestNonStreamingDefaultDelayedHeaders(t *testing.T) {
+	if os.Getenv("LLMGW_TEST_LONG_HEADERS") != "1" {
+		t.Skip("set LLMGW_TEST_LONG_HEADERS=1")
+	}
+	var attempts atomic.Int64
+	fake := fakevllm.New().Handler()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/completions" {
+			attempts.Add(1)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(45 * time.Second):
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"cmpl-1","object":"text_completion","model":"fake-model","choices":[{"text":"done","index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+	path := filepath.Join(t.TempDir(), "long.db")
+	seed := seedGatewayDatabaseDetails(t, path, upstream.URL, []byte(strings.Repeat("h", 32)))
+	env := validEnvironment(path)
+	env["LLMGW_RECOVERY_AFTER"] = "1"
+	env["LLMGW_HEALTH_INTERVAL"] = "100ms"
+	cfg, err := config.Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := newGatewayApplication(context.Background(), cfg, mapLookup(env), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close(context.Background())
+	server := httptest.NewServer(app.handler)
+	defer server.Close()
+	waitForGateway(t, 5*time.Second, func() bool {
+		return app.manager.PoolSnapshot(seed.modelPoolID, time.Now()).AvailableBackends > 0
+	})
+	req, _ := http.NewRequest("POST", server.URL+"/v1/completions", strings.NewReader(`{"model":"qwen","prompt":"hi"}`))
+	req.Header.Set("Authorization", "Bearer "+seed.clientKey)
+	res, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("done")) || attempts.Load() != 1 {
+		t.Fatalf("%v status %d attempts %d %s", err, res.StatusCode, attempts.Load(), body)
+	}
+	w := httptest.NewRecorder()
+	app.handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(w.Body.String(), `llmgw_response_header_timeout_retries_total{mode="non_streaming"} 0`) {
+		t.Fatal("expected zero retries")
+	}
+	t.Log("one execution, zero retries")
+}
+
+func TestHeaderPolicyStartup(t *testing.T) {
+	for _, tc := range []struct {
+		global, partial, full bool
+		pools                 int
+	}{{false, false, false, 1}, {true, false, false, 0}, {true, true, false, 1}, {true, true, true, 1}} {
+		env := validEnvironment("test.db")
+		if tc.global {
+			env["LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES"] = "0"
+			env["LLMGW_RESPONSE_HEADER_TIMEOUT"] = "40s"
+		}
+		if tc.partial {
+			env["LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT"] = "10s"
+			env["LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES"] = "2"
+		}
+		if tc.full {
+			env["LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT"] = "10s"
+			env["LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES"] = "1"
+		}
+		cfg, err := config.Load(mapLookup(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		app := gatewayApplication{transport: &http.Transport{ResponseHeaderTimeout: cfg.ResponseHeaderTimeout}}
+		app.inferenceProxy(cfg, observability.NewMetrics(), slog.New(slog.NewJSONHandler(&out, nil)))
+		log := out.String()
+		if len(app.inferencePools) != tc.pools || strings.Count(log, "inference header policy") != 1 || strings.Contains(log, env["LLMGW_ADMIN_PASSWORD"]) || strings.Contains(log, "WARN") != (tc.global && !tc.full) {
+			t.Fatalf("pools %d log %s", len(app.inferencePools), log)
+		}
+		if tc.partial && !tc.full && !strings.Contains(log, `["streaming.LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES","non_streaming.LLMGW_RESPONSE_HEADER_TIMEOUT"]`) {
+			t.Fatal(log)
+		}
+	}
 }

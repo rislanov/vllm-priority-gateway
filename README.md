@@ -76,7 +76,7 @@ The deployment footprint is one static Go binary and an explicitly selected pers
 - Explicit model ACLs and per-client concurrency, RPM and soft-TPM limits.
 - PostgreSQL production coordination shares leases, rate accounting, circuit generations and probe permits across replicas.
 - Independent backend health and metrics polling with EWMA pressure and hysteretic pool states.
-- Least-pressure routing, soft session affinity, backend drain, and one pre-first-byte retry by default.
+- Least-pressure routing, soft session affinity, backend drain, and mode-specific response header retries.
 - Pool-wide inflight/waiting safety limits and per-backend circuit breakers.
 - Immediate streaming with downstream cancellation propagation.
 - Metadata-only request/token analytics; prompts and generated text are never stored.
@@ -164,7 +164,7 @@ Session headers from OpenCode, Pi (PiCode), Codex, and Claude Code are also reco
 
 ## Production and operations
 
-Each inference attempt waits up to `LLMGW_RESPONSE_HEADER_TIMEOUT` (default `30s`) for response headers. `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES` sets the maximum number of additional attempts on distinct eligible backends after this timeout (0–8, default 1). For long non-streaming requests, set the timeout to e.g. `5m` and retries to `0` to return the upstream error after the first timeout.
+Streaming requests default to 30 seconds for response headers and one retry on another eligible backend. Non-streaming requests default to five minutes and zero header retries. Only a JSON boolean is accepted for `stream`. Omit it for batch requests. Explicit `null` and strings return HTTP 400. Existing explicit `LLMGW_RESPONSE_HEADER_TIMEOUT` and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES` values remain in effect unless overridden per mode. See [configuration and upgrade steps](docs/operations.md#inference-header-timeouts).
 
 Pools can opt into request size admission with input and output caps and an outstanding token budget. High and Critical retain emergency admission within per-replica caps. See [request size admission](docs/operations.md#request-size-admission).
 

@@ -24,6 +24,8 @@ type Target struct {
 type AlternateSelector func(exclude map[int64]struct{}) (Target, error)
 
 type Request struct {
+	retryObserver   HeaderObserver
+	Streaming       bool
 	Method          string
 	Path            string
 	Headers         http.Header
@@ -35,6 +37,7 @@ type Request struct {
 }
 
 type Result struct {
+	headerTimeout     bool
 	BackendID         int64
 	Status            int
 	BytesSent         int64
@@ -78,6 +81,28 @@ func NewWithResponseHeaderTimeoutRetries(client *http.Client, retries int) *Prox
 }
 
 func (p *Proxy) Forward(ctx context.Context, downstream http.ResponseWriter, request Request) Result {
+	return p.forward(ctx, downstream, request, nil)
+}
+
+type HeaderObserver interface {
+	HeaderTimeout(streaming bool)
+	HeaderRetry(streaming bool)
+}
+
+type Inference struct {
+	Streaming, NonStreaming *Proxy
+	Observer                HeaderObserver
+}
+
+func (i Inference) Forward(ctx context.Context, w http.ResponseWriter, r Request) Result {
+	p := i.NonStreaming
+	if r.Streaming {
+		p = i.Streaming
+	}
+	return p.forward(ctx, w, r, i.Observer)
+}
+
+func (p *Proxy) forward(ctx context.Context, downstream http.ResponseWriter, request Request, observer HeaderObserver) Result {
 	started := time.Now()
 	target := request.Target
 	excluded := make(map[int64]struct{})
@@ -85,6 +110,9 @@ func (p *Proxy) Forward(ctx context.Context, downstream http.ResponseWriter, req
 		excluded[target.Backend.ID] = struct{}{}
 		result, retryLimit := p.forwardAttempt(ctx, downstream, request, target, started)
 		result.RetryCount = retries
+		if result.headerTimeout && observer != nil {
+			observer.HeaderTimeout(request.Streaming)
+		}
 		if retries >= retryLimit || request.SelectAlternate == nil {
 			return result
 		}
@@ -105,6 +133,10 @@ func (p *Proxy) Forward(ctx context.Context, downstream http.ResponseWriter, req
 			return result
 		}
 		target = next
+		request.retryObserver = nil
+		if result.headerTimeout {
+			request.retryObserver = observer
+		}
 	}
 }
 
@@ -158,6 +190,18 @@ func (p *Proxy) forwardOnce(
 	}
 	upstream.Header = PrepareUpstreamHeaders(request.Headers, request.RequestID, request.Priority, target.UpstreamAPIKey)
 	upstream.ContentLength = int64(len(request.Body))
+	if upstream.URL.Hostname() == "" || (upstream.URL.Scheme != "http" && upstream.URL.Scheme != "https") {
+		result.Err = errors.New("invalid upstream URL")
+		return result, 0, domain.InferenceNeutral
+	}
+	if err := ctx.Err(); err != nil {
+		result.Err = err
+		result.Cancelled = true
+		return result, 0, domain.InferenceNeutral
+	}
+	if request.retryObserver != nil {
+		request.retryObserver.HeaderRetry(request.Streaming)
+	}
 	response, err := p.client.Do(upstream)
 	if err != nil {
 		result.Err = err
@@ -167,6 +211,7 @@ func (p *Proxy) forwardOnce(
 			return result, 0, domain.InferenceNeutral
 		}
 		if isResponseHeaderTimeout(err) {
+			result.headerTimeout = true
 			return result, p.responseHeaderTimeoutRetries, domain.InferenceFailure
 		}
 		return result, 1, domain.InferenceFailure

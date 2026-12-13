@@ -1626,3 +1626,33 @@ func assertErrorCode(t *testing.T, body []byte, want string) {
 		t.Fatalf("error code = %q, want %q; body=%s", envelope.Error.Code, want, body)
 	}
 }
+
+func TestInferenceStreamField(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/completions", "/v1/responses"} {
+		for _, value := range []string{"", "true", "false", "null", `"true"`, "1", "[]", "{}"} {
+			t.Run(path+"/"+value, func(t *testing.T) {
+				raw, key := testKey(t)
+				f := &capturingForwarder{}
+				h, _ := newFixture(t, fixtureOptions{client: enabledClient(), key: key, forwarder: f})
+				field := ""
+				if value != "" {
+					field = `,"stream":` + value
+				}
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"model":"public-model","nested":{"stream":true}`+field+"}"))
+				req.Header.Set("Authorization", "Bearer "+raw)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				switch value {
+				case "", "true", "false":
+					if w.Code != 200 || f.Request().Streaming != (value == "true") {
+						t.Fatalf("status %d mode %t", w.Code, f.Request().Streaming)
+					}
+				default:
+					if w.Code != 400 || !strings.Contains(w.Body.String(), "stream must be a boolean") || f.Calls() != 0 {
+						t.Fatalf("status %d calls %d", w.Code, f.Calls())
+					}
+				}
+			})
+		}
+	}
+}

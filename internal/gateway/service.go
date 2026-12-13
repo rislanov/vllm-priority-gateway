@@ -499,17 +499,22 @@ func replaceModel(body []byte, model string) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
-func forceStreamingUsage(body []byte, path string) ([]byte, error) {
-	if path != "/v1/chat/completions" && path != "/v1/completions" {
-		return body, nil
-	}
+var errInvalidStream = errors.New("stream must be a boolean")
+
+func forceStreamingUsage(body []byte, path string) ([]byte, bool, error) {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var stream bool
-	if encodedStream, exists := payload["stream"]; !exists || json.Unmarshal(encodedStream, &stream) != nil || !stream {
-		return body, nil
+	switch string(payload["stream"]) {
+	case "", "false":
+		return body, false, nil
+	case "true":
+	default:
+		return nil, false, errInvalidStream
+	}
+	if path != "/v1/chat/completions" && path != "/v1/completions" {
+		return body, true, nil
 	}
 	options := make(map[string]json.RawMessage)
 	if encodedOptions, exists := payload["stream_options"]; exists {
@@ -521,10 +526,11 @@ func forceStreamingUsage(body []byte, path string) ([]byte, error) {
 	options["include_usage"] = json.RawMessage("true")
 	encodedOptions, err := json.Marshal(options)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	payload["stream_options"] = encodedOptions
-	return json.Marshal(payload)
+	encoded, err := json.Marshal(payload)
+	return encoded, true, err
 }
 
 func invalidAPIKey() *APIError {

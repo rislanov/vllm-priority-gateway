@@ -79,7 +79,7 @@ Client references: [OpenCode request headers](https://github.com/anomalyco/openc
 
 Each managed backend has a circuit: process-local in SQLite mode and PostgreSQL-coordinated in PostgreSQL mode. With the default configuration, five qualifying failures in 30 seconds open it for 15 seconds; one half-open probe is then allowed. Connection, DNS, TLS, response-header, upstream `5xx`, and upstream response-body failures count against the circuit. Downstream cancellation and write failure are neutral.
 
-An upstream `5xx` is forwarded and is not retried. The gateway performs only one conservative retry for transport failures that occur before response headers are received.
+An upstream `5xx` is forwarded and is not retried. Header timeouts use the [mode policy](#inference-header-timeouts). Other transport failures and eligible pre-commit read failures allow one retry, counting all previous retries. Committed responses are never retried.
 
 Each model pool has two optional guards:
 
@@ -105,6 +105,50 @@ PostgreSQL enforces this policy globally across compatible replicas. SQLite enfo
 Circuit and pool leases are process-local in the SQLite profile. PostgreSQL mode distributes both across compatible gateway replicas.
 
 The single-replica inference admission and circuit coordinators retain idempotency history for up to 24 hours, with at most 65,536 admission receipts and 65,536 circuit attempts in memory. At either bound, the oldest terminal records are evicted in `O(log N)` time before admitting new work; a stream of rejected or completed requests therefore cannot grow heap or disk without bound and cannot consume active-operation capacity. The coordinator fails closed only when its entire bound is occupied by active operations. Retention is best-effort under capacity pressure and does not survive a process restart. Deploy PostgreSQL when durable cross-replica coordination is required. Utility tokenization has the separate per-client budget and bounded replay window described in [Tokenization](#tokenization).
+
+## Inference header timeouts
+
+| Request | Per-attempt wait | Additional attempts after header timeout |
+|---|---|---|
+| `stream: true` | `LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT` (30s) | `LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES` (1) |
+| Absent or false | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT` (5m) | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES` (0) |
+
+Each field takes its mode override, then its explicit global setting, then
+the default above. Use positive Go durations and integer retry limits 0–8.
+Zero disables header retries. Empty or invalid values prevent startup even
+if overridden. Global timeouts still apply to the shared utility client.
+Each distinct timeout adds an idle pool of up to 256 connections, 64 per
+host, with at most three pools including the utility client.
+
+For an upgrade retaining old behavior, pin `LLMGW_RESPONSE_HEADER_TIMEOUT=30s`
+and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES=1` on every replica and check for
+mode overrides. To adopt the new defaults after rollout, remove both pins
+(including old copied example values), recreate containers and verify
+`inference header policy` at startup. The inheritance warning identifies
+each affected mode and setting. Allow time for active requests to drain.
+Crossing schema 7 to 8 still requires the [separate stop/start procedure](coordination-compatibility.md#analytics-migration-000008).
+
+Chat Completions, Completions and Responses reject non-boolean top-level
+`stream` with HTTP 400. OpenAI Python 2.20.0 with a mock transport omitted
+the key by default on all three routes, serialized explicit `None` as
+`null`, and preserved the string `"true"`. Omit the argument or pass a
+boolean. Check deployed backend coercion and client traffic before upgrade.
+
+Estimate batch header time from upstream queue delay, prompt processing,
+output tokens divided by measured tokens per second and margin. For example,
+20 s queued + 10 s prefill + 4,000 tokens at 20 tokens/s + 40 s margin
+gives 270 s. Validate the five-minute starting point against tail latency
+under load. With one 300 s attempt, 15 s admission and 30 s body transfer,
+allow 360 s at the reverse proxy and a finite 380 s client deadline
+(e.g. `curl --max-time 380`). Include all possible attempts, connection
+setup and body time when adjusting budgets. The header timer ends once
+headers arrive. Treat `/v1/load` as advisory. Honor `Retry-After` and bound
+client retries with jitter. A timed-out generation can still consume GPU
+time while another backend repeats it.
+
+Compare `llmgw_response_header_timeouts_total` with
+`llmgw_response_header_timeout_retries_total` by `mode` (streaming or
+non_streaming). Cancellation or lack of an alternate can prevent a retry.
 
 ## Draining a backend
 

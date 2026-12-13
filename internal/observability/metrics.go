@@ -17,6 +17,8 @@ import (
 
 // Metrics owns an isolated Prometheus registry and implements gateway.Observer.
 type Metrics struct {
+	headerTimeouts         *prometheus.CounterVec
+	headerRetries          *prometheus.CounterVec
 	tokenAdmission         tokenAdmissionMetrics
 	registry               *prometheus.Registry
 	requests               *prometheus.CounterVec
@@ -197,7 +199,13 @@ func NewMetrics() *Metrics {
 	m.circuitReplayBacklog = prometheus.NewGauge(prometheus.GaugeOpts{Name: "llmgw_coordination_circuit_replay_backlog", Help: "Buffered circuit failures awaiting replay."})
 	m.circuitReplayDropped = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_coordination_circuit_replay_dropped_total", Help: "Circuit replay events dropped because they expired or overflowed the bounded backlog."}, []string{"reason"})
 	m.compatibleReplicas = prometheus.NewGauge(prometheus.GaugeOpts{Name: "llmgw_coordination_compatible_replicas", Help: "Active compatible PostgreSQL gateway replicas."})
-	m.registry.MustRegister(
+	m.headerTimeouts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_response_header_timeouts_total", Help: "Inference attempts that timed out waiting for headers."}, []string{"mode"})
+	m.headerRetries = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_response_header_timeout_retries_total", Help: "Inference retries started after a header timeout."}, []string{"mode"})
+	for _, mode := range []string{"streaming", "non_streaming"} {
+		m.headerTimeouts.WithLabelValues(mode)
+		m.headerRetries.WithLabelValues(mode)
+	}
+	m.registry.MustRegister(m.headerTimeouts, m.headerRetries,
 		m.requests, m.requestsInflight, m.rejected, m.clientInflight, m.backendInflight, m.backendSelected,
 		m.backendPressure, m.backendRunning, m.backendWaiting, m.backendKV, m.duration,
 		m.backendCircuitState, m.backendCircuitFailures, m.poolGatewayInflight, m.poolWaiting,
@@ -210,6 +218,19 @@ func NewMetrics() *Metrics {
 	)
 	m.tokenAdmission = newTokenAdmissionMetrics(m.registry)
 	return m
+}
+
+func headerMode(streaming bool) string {
+	if streaming {
+		return "streaming"
+	}
+	return "non_streaming"
+}
+func (m *Metrics) HeaderTimeout(streaming bool) {
+	m.headerTimeouts.WithLabelValues(headerMode(streaming)).Inc()
+}
+func (m *Metrics) HeaderRetry(streaming bool) {
+	m.headerRetries.WithLabelValues(headerMode(streaming)).Inc()
 }
 
 func (m *Metrics) ObserveCoordination(backend, operation, outcome string, duration time.Duration) {
