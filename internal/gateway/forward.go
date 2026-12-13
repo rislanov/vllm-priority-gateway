@@ -321,7 +321,7 @@ func (s *Service) Forward(
 		reservation = reservedLifecycle
 		lifecycle.reservationRollback = rollback
 	}
-	// Reservation can block under recorder backpressure. Re-resolve identity and
+	// Other observers may block during reservation. Re-resolve identity and
 	// policy from one current snapshot so a key revoked or expired while waiting
 	// never reaches admission or an upstream backend.
 	currentSnapshot := s.registry.Snapshot()

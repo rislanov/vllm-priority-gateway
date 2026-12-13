@@ -9,7 +9,7 @@ import (
 )
 
 // A stuck storage call must not permanently occupy the writer and prevent
-// subsequent inference requests from reserving their completion slots.
+// subsequent inference requests from creating their completion handles.
 func TestRecorderStalledWriteReleasesBackpressure(t *testing.T) {
 	releaseInsert := make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseInsert) })
@@ -36,8 +36,15 @@ func TestRecorderStalledWriteReleasesBackpressure(t *testing.T) {
 		t.Fatal("stalled analytics writer prevented the next inference reservation")
 	}
 	rollback()
+	if failures.Load() != 0 {
+		t.Fatal("reservation waited for timeout")
+	}
+	select {
+	case <-store.insertStarted:
+	case <-ctx.Done():
+		t.Fatal("writer did not recover")
+	}
 	if failures.Load() != 1 {
 		t.Fatalf("failed batch count = %d, want 1", failures.Load())
 	}
-	awaitSignal(t, store.insertStarted, "writer recovery")
 }

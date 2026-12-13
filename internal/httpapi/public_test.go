@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -496,8 +497,9 @@ func TestConcurrencyLeaseSpansWholeForwardLifecycle(t *testing.T) {
 	raw, key := testKey(t)
 	client := enabledClient()
 	client.MaxConcurrency = 1
+	var ids atomic.Int64
 	forwarder := newBlockingForwarder()
-	handler, _ := newFixture(t, fixtureOptions{client: client, key: key, forwarder: forwarder})
+	handler, _ := newFixture(t, fixtureOptions{generateID: func() (string, error) { return strconv.FormatInt(ids.Add(1), 10), nil }, client: client, key: key, forwarder: forwarder})
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	defer func() {
@@ -678,8 +680,8 @@ func TestResolvedRejectionBodyReachesEOFBeforeBlockedAnalyticsStoreRelease(t *te
 	case <-time.After(time.Second):
 		t.Fatal("generated response did not reach EOF while the analytics store remained blocked")
 	}
-	if filled != 1023 {
-		t.Fatalf("queued completions behind target reservation = %d, want 1023", filled)
+	if recorder.Snapshot().QueueFull != 1 || filled != 1024 {
+		t.Fatalf("queued completions behind target reservation = %d, want 1024", filled)
 	}
 	select {
 	case <-store.releaseInsert:
@@ -735,8 +737,8 @@ func TestStreamingResponseBodyReachesChunkedEOFBeforeBlockedAnalyticsStoreReleas
 	case <-time.After(time.Second):
 		t.Fatal("streaming response did not reach chunked EOF while the analytics store remained blocked")
 	}
-	if filled != 1023 {
-		t.Fatalf("queued completions behind target reservation = %d, want 1023", filled)
+	if recorder.Snapshot().QueueFull != 1 || filled != 1024 {
+		t.Fatalf("queued completions behind target reservation = %d, want 1024", filled)
 	}
 	select {
 	case <-store.releaseInsert:

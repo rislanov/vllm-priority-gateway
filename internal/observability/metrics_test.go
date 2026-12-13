@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
 	"github.com/rislanov/vllm-priority-gateway/internal/coordination"
 	"github.com/rislanov/vllm-priority-gateway/internal/domain"
 	"github.com/rislanov/vllm-priority-gateway/internal/gateway"
@@ -206,4 +207,18 @@ func scrapeRuntimeMetrics(t *testing.T, metrics *observability.Metrics) string {
 	response := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return response.Body.String()
+}
+
+func TestRecorderScrape(t *testing.T) {
+	m := observability.NewMetrics()
+	m.RegisterRecorder(func() analytics.RecorderSnapshot {
+		return analytics.RecorderSnapshot{QueueFull: 3, Closed: 2, Depth: 5, Capacity: 1024}
+	})
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{`llmgw_usage_dropped_total{reason="closed"} 2`, `llmgw_usage_dropped_total{reason="queue_full"} 3`, "llmgw_usage_queue_depth 5", "llmgw_usage_queue_capacity 1024"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Error(want)
+		}
+	}
 }
