@@ -82,3 +82,19 @@ database. Restoring the snapshot discards subsequent changes, including
 key revocations. Reconcile those changes before reopening traffic. Do not
 edit migration metadata or run a destructive down migration. Dropping the
 rollups cannot recover deleted request details.
+
+## Best-effort usage recording
+
+Open responses no longer reserve analytics capacity. Each replica queues up to
+1,024 completed records and writes batches of up to 64. Inference continues
+when the queue fills or intake closes. Check `llmgw_usage_dropped_total`
+by reason (`queue_full` or `closed`) and compare `llmgw_usage_queue_depth`
+with `llmgw_usage_queue_capacity`. Drops alone do not change readiness.
+Failed writes increment `llmgw_usage_persistence_failures_total`. Writer and
+cleanup failures degrade analytics health until the affected worker succeeds.
+A parse failure can leave token counts unknown in a recorded request.
+
+Crashes and forced shutdowns can lose buffered records without a counter update.
+Recovery cannot reconstruct missing records. Totals, charts, CSV exports and
+cost estimates can have gaps even after health recovers. Drain HTTP before
+shutdown. Older replicas can still block and lack the drop counters.

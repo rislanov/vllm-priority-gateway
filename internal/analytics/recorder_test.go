@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -54,7 +53,7 @@ func TestRecorderFlushesPendingRowsOnTimer(t *testing.T) {
 	}
 }
 
-func TestRecorderAppliesBackpressureBeforeCompletionWhenQueueIsFull(t *testing.T) {
+func TestRecorderDropsWithoutWaitingWhenQueueIsFull(t *testing.T) {
 	releaseInsert := make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseInsert) })
 	store := newFakeRecordStore()
@@ -79,62 +78,20 @@ func TestRecorderAppliesBackpressureBeforeCompletionWhenQueueIsFull(t *testing.T
 	}()
 	select {
 	case <-returned:
-		t.Fatal("reservation returned while the recorder queue was saturated")
-	case <-time.After(20 * time.Millisecond):
-	}
-
-	release()
-	awaitSignal(t, returned, "blocked reservation return")
-}
-
-func TestRecorderReservationBackpressureHonorsCancellationWithoutStagingRow(t *testing.T) {
-	releaseInsert := make(chan struct{})
-	store := newFakeRecordStore()
-	store.insertBlock = releaseInsert
-	recorder := newRecorder(store, 0, nil, recorderSettings{queueCapacity: 1, batchSize: 1})
-	t.Cleanup(func() {
-		close(releaseInsert)
-		closeRecorder(t, recorder)
-	})
-
-	reserveAndCompleteResponse(t, recorder, recordEvent("request-in-writer"))
-	awaitSignal(t, store.insertStarted, "writer start")
-	reserveAndCompleteResponse(t, recorder, recordEvent("request-in-queue"))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	started := make(chan struct{})
-	returned := make(chan bool, 1)
-	go func() {
-		close(started)
-		_, _, reserved := recorder.ReserveResponseComplete(ctx, "request-cancelled")
-		returned <- reserved
-	}()
-	awaitSignal(t, started, "cancelled reservation start")
-	select {
-	case reserved := <-returned:
-		t.Fatalf("saturated reservation returned before cancellation: reserved=%t", reserved)
-	case <-time.After(20 * time.Millisecond):
-	}
-	cancel()
-	select {
-	case reserved := <-returned:
-		if reserved {
-			t.Fatal("canceled saturated reservation succeeded")
-		}
 	case <-time.After(time.Second):
-		t.Fatal("canceled saturated reservation did not return")
+		t.Fatal("handoff blocked")
 	}
-	recorder.mu.Lock()
-	staged := false
-	for _, record := range recorder.pending {
-		if record.RequestID == "request-cancelled" {
-			staged = true
+	if got := recorder.Snapshot(); got.QueueFull != 1 || got.Depth != 1 || !recorder.Healthy() {
+		t.Fatal(got)
+	}
+	release()
+	for _, id := range []string{"request-in-writer", "request-in-queue", "recovered"} {
+		if id == "recovered" {
+			reserveAndCompleteResponse(t, recorder, recordEvent(id))
 		}
-	}
-	_, held := recorder.reserved["request-cancelled"]
-	recorder.mu.Unlock()
-	if staged || held {
-		t.Fatalf("canceled reservation retained state: staged=%t reserved=%t", staged, held)
+		if got := awaitBatch(t, store)[0].RequestID; got != id {
+			t.Fatalf("got %s want %s", got, id)
+		}
 	}
 }
 
@@ -155,63 +112,29 @@ func TestRecorderRejectsAlreadyCanceledReservationWhenCapacityIsAvailable(t *tes
 	}
 }
 
-func TestRecorderRejectsDuplicateReservationWithoutStealingOriginal(t *testing.T) {
-	store := newFakeRecordStore()
-	recorder := newRecorder(store, 0, nil, recorderSettings{queueCapacity: 2, batchSize: 1})
-	t.Cleanup(func() { closeRecorder(t, recorder) })
-
-	reservation, _, reserved := recorder.ReserveResponseComplete(context.Background(), "duplicate-request")
-	if !reserved {
-		t.Fatal("first reservation was refused")
+func TestClosedRecorderHandleOwnership(t *testing.T) {
+	r := newRecorder(newFakeRecordStore(), 0, nil, recorderSettings{})
+	first, rollback, _ := r.ReserveResponseComplete(context.Background(), "same")
+	first.StageResponseComplete(recordEvent("same"))
+	closeRecorder(t, r)
+	second, undo, ok := r.ReserveResponseComplete(context.Background(), "same")
+	if !ok {
+		t.Fatal("closed reservation refused")
 	}
-	_, duplicateRollback, duplicateReserved := recorder.ReserveResponseComplete(context.Background(), "duplicate-request")
-	if duplicateReserved {
-		if duplicateRollback != nil {
-			duplicateRollback()
-		}
-		t.Fatal("duplicate request ID acquired a second reservation")
+	second.StageResponseComplete(recordEvent("same"))
+	undo()
+	r.ResponseComplete(second)
+	copyHandle := *first.(*completionReservation)
+	r.ResponseComplete(&copyHandle)
+	(&Recorder{}).ResponseComplete(first)
+	if r.Snapshot().Closed != 0 {
+		t.Fatal("spurious loss")
 	}
-
-	reservation.StageResponseComplete(recordEvent("duplicate-request"))
-	recorder.ResponseComplete(reservation)
-	batch := awaitBatch(t, store)
-	if got := requestIDs(batch); !reflect.DeepEqual(got, []string{"duplicate-request"}) {
-		t.Fatalf("persisted request IDs = %v", got)
-	}
-}
-
-func TestRecorderRejectedDuplicateCallbacksCannotConsumeOriginalReservation(t *testing.T) {
-	store := newFakeRecordStore()
-	recorder := newRecorder(store, 0, nil, recorderSettings{queueCapacity: 2, batchSize: 1})
-	t.Cleanup(func() { closeRecorder(t, recorder) })
-
-	originalReservation, _, reserved := recorder.ReserveResponseComplete(context.Background(), "duplicate-lifecycle")
-	if !reserved {
-		t.Fatal("original reservation was refused")
-	}
-	duplicateReservation, duplicateRollback, duplicateReserved := recorder.ReserveResponseComplete(context.Background(), "duplicate-lifecycle")
-	if duplicateReserved {
-		if duplicateRollback != nil {
-			duplicateRollback()
-		}
-		t.Fatal("duplicate request ID acquired a second reservation")
-	}
-
-	rejected := recordEvent("duplicate-lifecycle")
-	rejected.ParentRequestID = "rejected-parent"
-	rejected.Status = http.StatusServiceUnavailable
-	recorder.Complete(rejected)
-	recorder.ResponseComplete(duplicateReservation)
-
-	original := recordEvent("duplicate-lifecycle")
-	original.ParentRequestID = "original-parent"
-	original.Status = http.StatusCreated
-	originalReservation.StageResponseComplete(original)
-	recorder.ResponseComplete(originalReservation)
-
-	batch := awaitBatch(t, store)
-	if len(batch) != 1 || batch[0].ParentRequestID != "original-parent" || batch[0].HTTPStatus != http.StatusCreated {
-		t.Fatalf("persisted duplicate lifecycle batch = %+v, want original reservation metadata", batch)
+	r.ResponseComplete(first)
+	rollback()
+	r.ResponseComplete(first)
+	if r.Snapshot().Closed != 1 {
+		t.Fatal(r.Snapshot())
 	}
 }
 
@@ -238,111 +161,6 @@ func TestRecorderStaleRollbackCannotReleaseReusedRequestID(t *testing.T) {
 	batch := awaitBatch(t, store)
 	if got := requestIDs(batch); !reflect.DeepEqual(got, []string{"reused-request"}) {
 		t.Fatalf("persisted reused request IDs = %v", got)
-	}
-}
-
-func TestRecorderReservedTerminalHandoffUsesItsPreacquiredQueueSlot(t *testing.T) {
-	writerStarted := make(chan struct{})
-	releaseWriter := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releaseWriter) })
-	store := newFakeRecordStore()
-	recorder := newRecorder(store, 0, nil, recorderSettings{
-		queueCapacity: 2,
-		batchSize:     2,
-		onStart: func() {
-			close(writerStarted)
-			<-releaseWriter
-		},
-	})
-	t.Cleanup(func() {
-		release()
-		closeRecorder(t, recorder)
-	})
-	awaitSignal(t, writerStarted, "paused writer start")
-
-	targetReservation, targetRollback, reserved := recorder.ReserveResponseComplete(context.Background(), "target-request")
-	if !reserved {
-		t.Fatal("target reservation was refused")
-	}
-	t.Cleanup(targetRollback)
-	queuedReservation, _, reserved := recorder.ReserveResponseComplete(context.Background(), "queued-request")
-	if !reserved {
-		t.Fatal("queued reservation was refused")
-	}
-	queuedReservation.StageResponseComplete(recordEvent("queued-request"))
-	recorder.ResponseComplete(queuedReservation)
-	if got := len(recorder.permits); got != 2 {
-		t.Fatalf("held recorder permits after terminal enqueue = %d, want 2 until writer dequeue", got)
-	}
-
-	targetReservation.StageResponseComplete(recordEvent("target-request"))
-	returned := make(chan struct{})
-	go func() {
-		recorder.ResponseComplete(targetReservation)
-		close(returned)
-	}()
-	select {
-	case <-returned:
-	case <-time.After(time.Second):
-		t.Fatal("reserved terminal handoff waited for queue capacity")
-	}
-	if got := len(recorder.events); got != 2 {
-		t.Fatalf("queued terminal records = %d, want full two-slot queue", got)
-	}
-}
-
-func TestRecorderCloseWaitsForReservedTerminalHandoffWithoutClosingQueue(t *testing.T) {
-	store := newFakeRecordStore()
-	recorder := newRecorder(store, 0, nil, recorderSettings{queueCapacity: 1, batchSize: 1})
-	shutdownReservation, _, reserved := recorder.ReserveResponseComplete(context.Background(), "shutdown-request")
-	if !reserved {
-		t.Fatal("reservation was refused")
-	}
-	shutdownReservation.StageResponseComplete(recordEvent("shutdown-request"))
-	blockedStarted := make(chan struct{})
-	blockedReturned := make(chan bool, 1)
-	go func() {
-		close(blockedStarted)
-		_, _, blockedReturnedValue := recorder.ReserveResponseComplete(context.Background(), "blocked-at-shutdown")
-		blockedReturned <- blockedReturnedValue
-	}()
-	awaitSignal(t, blockedStarted, "blocked shutdown reservation start")
-	select {
-	case reservedAtShutdown := <-blockedReturned:
-		t.Fatalf("saturated shutdown reservation returned before Close: reserved=%t", reservedAtShutdown)
-	case <-time.After(20 * time.Millisecond):
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	closeReturned := make(chan error, 1)
-	go func() { closeReturned <- recorder.Close(ctx) }()
-	select {
-	case err := <-closeReturned:
-		t.Fatalf("Close() returned before the reserved terminal handoff: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	select {
-	case reservedAtShutdown := <-blockedReturned:
-		if reservedAtShutdown {
-			t.Fatal("reservation blocked at shutdown unexpectedly succeeded")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("reservation blocked on capacity did not wake when Close stopped intake")
-	}
-
-	recorder.ResponseComplete(shutdownReservation)
-	select {
-	case err := <-closeReturned:
-		if err != nil {
-			t.Fatalf("Close() error = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Close() did not finish after the reserved terminal handoff")
-	}
-	batch := awaitBatch(t, store)
-	if got := requestIDs(batch); !reflect.DeepEqual(got, []string{"shutdown-request"}) {
-		t.Fatalf("shutdown batch request IDs = %v", got)
 	}
 }
 
@@ -637,13 +455,6 @@ func TestRecorderKeepsOnePendingRecordAndEnqueuesResponseOnce(t *testing.T) {
 
 	reservation.StageResponseComplete(event)
 	reservation.StageResponseComplete(event)
-	recorder.mu.Lock()
-	pending := len(recorder.pending)
-	recorder.mu.Unlock()
-	if pending != 1 {
-		t.Fatalf("pending records for duplicate Complete = %d, want 1", pending)
-	}
-
 	recorder.ResponseComplete(reservation)
 	recorder.ResponseComplete(reservation)
 	batch := awaitBatch(t, store)

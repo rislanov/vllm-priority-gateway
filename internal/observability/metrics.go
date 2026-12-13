@@ -10,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
 	"github.com/rislanov/vllm-priority-gateway/internal/coordination"
 	"github.com/rislanov/vllm-priority-gateway/internal/domain"
 	"github.com/rislanov/vllm-priority-gateway/internal/gateway"
@@ -655,4 +656,22 @@ func usageParseFailureFormat(input string) (string, bool) {
 		return format, true
 	}
 	return "", false
+}
+
+// RegisterRecorder exports process-local losses independently of storage health.
+func (m *Metrics) RegisterRecorder(snapshot func() analytics.RecorderSnapshot) {
+	for _, reason := range []string{"queue_full", "closed"} {
+		m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "llmgw_usage_dropped_total", Help: "Eligible usage records dropped before persistence.", ConstLabels: prometheus.Labels{"reason": reason},
+		}, func() float64 {
+			s := snapshot()
+			if reason == "closed" {
+				return float64(s.Closed)
+			}
+			return float64(s.QueueFull)
+		}))
+	}
+	m.registry.MustRegister(
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "llmgw_usage_queue_depth", Help: "Completed usage records waiting for the writer."}, func() float64 { return float64(snapshot().Depth) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "llmgw_usage_queue_capacity", Help: "Maximum queued usage records."}, func() float64 { return float64(snapshot().Capacity) }))
 }

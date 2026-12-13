@@ -721,6 +721,7 @@ type analyticsRequestCall struct {
 }
 
 type analyticsQueryStoreStub struct {
+	observeRead   func(context.Context)
 	mu            sync.Mutex
 	dataset       analytics.Dataset
 	page          analytics.RequestPage
@@ -732,7 +733,10 @@ type analyticsQueryStoreStub struct {
 	streamsSeen   []analytics.Filter
 }
 
-func (s *analyticsQueryStoreStub) Analytics(_ context.Context, filter analytics.Filter) (analytics.Dataset, error) {
+func (s *analyticsQueryStoreStub) Analytics(ctx context.Context, filter analytics.Filter) (analytics.Dataset, error) {
+	if s.observeRead != nil {
+		s.observeRead(ctx)
+	}
 	s.mu.Lock()
 	s.analyticsSeen = append(s.analyticsSeen, filter)
 	s.mu.Unlock()
@@ -742,7 +746,10 @@ func (s *analyticsQueryStoreStub) Analytics(_ context.Context, filter analytics.
 	return s.dataset, nil
 }
 
-func (s *analyticsQueryStoreStub) UsageRequests(_ context.Context, filter analytics.Filter, limit, offset int) (analytics.RequestPage, error) {
+func (s *analyticsQueryStoreStub) UsageRequests(ctx context.Context, filter analytics.Filter, limit, offset int) (analytics.RequestPage, error) {
+	if s.observeRead != nil {
+		s.observeRead(ctx)
+	}
 	s.mu.Lock()
 	s.requestsSeen = append(s.requestsSeen, analyticsRequestCall{filter: filter, limit: limit, offset: offset})
 	s.mu.Unlock()
@@ -752,7 +759,10 @@ func (s *analyticsQueryStoreStub) UsageRequests(_ context.Context, filter analyt
 	return s.page, nil
 }
 
-func (s *analyticsQueryStoreStub) AnalyticsDashboard(_ context.Context, filter analytics.Filter, limit, offset int) (analytics.Dataset, analytics.RequestPage, error) {
+func (s *analyticsQueryStoreStub) AnalyticsDashboard(ctx context.Context, filter analytics.Filter, limit, offset int) (analytics.Dataset, analytics.RequestPage, error) {
+	if s.observeRead != nil {
+		s.observeRead(ctx)
+	}
 	s.mu.Lock()
 	s.analyticsSeen = append(s.analyticsSeen, filter)
 	s.requestsSeen = append(s.requestsSeen, analyticsRequestCall{filter: filter, limit: limit, offset: offset})
@@ -942,3 +952,59 @@ func (w *failingAnalyticsResponseWriter) Write(value []byte) (int, error) {
 }
 
 func (w *failingAnalyticsResponseWriter) Flush() {}
+
+func TestExportGenerationBudget(t *testing.T) {
+	stub := &analyticsQueryStoreStub{}
+	stub.stream = func(ctx context.Context, _ analytics.Filter, yield func(analytics.RequestRecord) error) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 2*time.Minute || time.Until(deadline) < time.Minute {
+			t.Fatal(deadline)
+		}
+		for i := range 100000 {
+			if err := yield(analytics.RequestRecord{ID: int64(i), RequestID: "sample", ModelName: "model", OccurredAt: time.Unix(1, 0)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	h := newAnalyticsHandler(t, stub, time.Now)
+	req := httptest.NewRequest("GET", "/admin/api/analytics/export.csv", nil)
+	req.SetBasicAuth(adminUser, adminPassword)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 || bytes.Count(w.Body.Bytes(), []byte("\n")) != 100001 {
+		t.Fatal(w.Code)
+	}
+	t.Logf("100k rows %d bytes in %s", w.Body.Len(), time.Since(start))
+}
+
+func TestInteractiveAnalyticsDeadlines(t *testing.T) {
+	database, reg := newAnalyticsDatabase(t)
+	var reads []context.Context
+	stub := &analyticsQueryStoreStub{observeRead: func(ctx context.Context) { reads = append(reads, ctx) }}
+	service, err := httpapi.NewAdminService(httpapi.AdminDependencies{Store: database, Registry: reg, Analytics: stub, Runtime: &adminRuntimeStub{}, HMACSecret: []byte(strings.Repeat("h", 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []time.Duration{time.Minute, 5 * time.Second} {
+		reads = nil
+		start := time.Now()
+		parent, cancel := context.WithTimeout(t.Context(), budget)
+		query := httpapi.AnalyticsQuery{Limit: 1}
+		_, _ = service.Analytics(parent, query.Filter)
+		_, _ = service.UsageRequests(parent, query)
+		_, _, _ = service.AnalyticsDashboard(parent, query)
+		if len(reads) != 3 {
+			t.Fatal(len(reads))
+		}
+		for _, read := range reads {
+			deadline, ok := read.Deadline()
+			want := min(budget, 30*time.Second)
+			if !ok || deadline.Before(start.Add(want)) || deadline.After(time.Now().Add(want)) || read.Err() != context.Canceled {
+				t.Errorf("budget %s deadline %v err %v", budget, deadline, read.Err())
+			}
+		}
+		cancel()
+	}
+}

@@ -595,3 +595,5 @@ func (s *Service) observeEmergency(class domain.PriorityClass, admitted bool) {
 		observer.CoordinationEmergency(class, admitted)
 	}
 }
+
+func (s *Service) UnavailableError() *APIError { return gatewayUnavailable(s.retryAfter) }
