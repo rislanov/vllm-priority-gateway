@@ -1367,20 +1367,24 @@ func TestLocalLossWarning(t *testing.T) {
 	var snapshot analytics.RecorderSnapshot
 	replica := newWebFixtureWithPoolLimit(t, nil, nil, 17, func() analytics.RecorderSnapshot { return snapshot })
 	clean := newAnalyticsWebFixture(t)
-	check := func(handler http.Handler, warn bool) {
+	check := func(handler http.Handler, dropped, failed bool) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "/admin/analytics", nil))
 		body := w.Body.String()
-		if !strings.Contains(body, "best effort") || strings.Contains(body, "dropped 127 usage records") != warn || strings.Contains(body, "Writes affecting 5 records") != warn {
+		if !strings.Contains(body, "best effort") || strings.Contains(body, "dropped 127 usage records") != dropped || strings.Contains(body, "Writes affecting 5 records") != failed || strings.Contains(body, "affecting 0 records") || strings.Contains(body, "dropped 0 usage") {
 			t.Fatalf("unexpected warning, status %d", w.Code)
 		}
 	}
-	check(replica, false)
+	check(replica, false, false)
+	snapshot.Failed = 5
+	check(replica, false, true)
+	snapshot = analytics.RecorderSnapshot{Closed: 127}
+	check(replica, true, false)
 	snapshot = analytics.RecorderSnapshot{QueueFull: 125, Closed: 2, Failed: 5, Depth: 1024}
-	check(replica, true)
+	check(replica, true, true)
 	snapshot.Depth = 0
-	check(clean, false)
-	check(replica, true)
+	check(clean, false, false)
+	check(replica, true, true)
 	snapshot = analytics.RecorderSnapshot{}
-	check(replica, false)
+	check(replica, false, false)
 }
