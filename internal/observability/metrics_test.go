@@ -2,6 +2,7 @@ package observability_test
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,7 +54,7 @@ func TestMetricsExposeRequiredFamiliesWithoutHighCardinalityLabels(t *testing.T)
 	metrics.Complete(gateway.RequestEvent{
 		RequestID: "unexpected-format-request-id", Client: "client-a", Model: "qwen",
 		PriorityClass: domain.PriorityHigh, Status: 200, Duration: time.Millisecond,
-		UsageParseFailure: "request-body-must-not-be-a-label",
+		UsageParseFailure: "request-body-must-not-be-a-label", UsageDiagnostic: "unsupported_encoding",
 	})
 	metrics.Complete(gateway.RequestEvent{
 		RequestID: "truncated-stream", Client: "client-a", Model: "qwen",
@@ -130,6 +131,7 @@ func TestMetricsExposeRequiredFamiliesWithoutHighCardinalityLabels(t *testing.T)
 		`llmgw_usage_parse_failures_total{format="json"} 1`,
 		`llmgw_usage_parse_failures_total{format="sse"} 1`,
 		`llmgw_usage_persistence_failures_total 2`,
+		`llmgw_usage_unsupported_encoding_total 1`,
 		`llmgw_backend_selected_total{backend="gpu-1",model="qwen"} 2`,
 		`llmgw_backend_failures_total{backend="gpu-stream",model="qwen",reason="upstream_body_read_error"} 1`,
 		`llmgw_pool_pressure{model="qwen"} 1.25`,
@@ -219,6 +221,29 @@ func TestRecorderScrape(t *testing.T) {
 	for _, want := range []string{`llmgw_usage_dropped_total{reason="closed"} 2`, `llmgw_usage_dropped_total{reason="queue_full"} 3`, "llmgw_usage_queue_depth 5", "llmgw_usage_queue_capacity 1024"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Error(want)
+		}
+	}
+}
+
+func TestRecoveredUsageDiagnostic(t *testing.T) {
+	var log strings.Builder
+	metrics := observability.NewMetrics()
+	observer := observability.Multi(metrics, observability.NewLogger(slog.New(slog.NewJSONHandler(&log, nil))))
+	observer.Complete(gateway.RequestEvent{Status: 200, UsageParseFailure: "sse", UsageDiagnostic: "usage_too_large", Usage: &domain.TokenUsage{InputTokens: 12, OutputTokens: 2}})
+	if !strings.Contains(log.String(), `"usageDiagnostic":"usage_too_large"`) || !strings.Contains(log.String(), `"usageAvailable":true`) {
+		t.Fatal(log.String())
+	}
+	log.Reset()
+	observer.Complete(gateway.RequestEvent{Status: 200, UsageDiagnostic: "unsupported_encoding"})
+	if !strings.Contains(log.String(), `"usageAvailable":false`) {
+		t.Fatal(log.String())
+	}
+	observer.Complete(gateway.RequestEvent{Status: 200})
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []string{`llmgw_usage_parse_failures_total{format="sse"} 1`, "llmgw_usage_unsupported_encoding_total 1", "llmgw_usage_persistence_failures_total 0"} {
+		if !strings.Contains(w.Body.String(), sample+"\n") {
+			t.Error(sample)
 		}
 	}
 }

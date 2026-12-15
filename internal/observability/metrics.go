@@ -49,6 +49,7 @@ type Metrics struct {
 	outputTokens           *prometheus.CounterVec
 	cacheReadTokens        *prometheus.CounterVec
 	usageParseFails        *prometheus.CounterVec
+	usageEncodingFail      prometheus.Counter
 	usagePersistFail       prometheus.Counter
 	coordinationOperations *prometheus.CounterVec
 	coordinationDecisions  *prometheus.CounterVec
@@ -172,6 +173,7 @@ func NewMetrics() *Metrics {
 	m.outputTokens = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_output_tokens_total", Help: "Output tokens reported by upstream inference responses."}, []string{"client", "model"})
 	m.cacheReadTokens = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_cache_read_tokens_total", Help: "Cache-read tokens reported by upstream inference responses."}, []string{"client", "model"})
 	m.usageParseFails = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_usage_parse_failures_total", Help: "Upstream usage metadata parse failures."}, []string{"format"})
+	m.usageEncodingFail = prometheus.NewCounter(prometheus.CounterOpts{Name: "llmgw_usage_unsupported_encoding_total", Help: "Inference responses with unsupported content encoding."})
 	m.usagePersistFail = prometheus.NewCounter(prometheus.CounterOpts{Name: "llmgw_usage_persistence_failures_total", Help: "Usage records that failed to persist."})
 	m.coordinationOperations = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_coordination_operations_total", Help: "Bounded coordination operation outcomes."}, []string{"backend", "operation", "outcome"})
 	m.coordinationDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "llmgw_coordination_decisions_total", Help: "Typed coordination decisions by bounded reason."}, []string{"backend", "reason"})
@@ -211,7 +213,7 @@ func NewMetrics() *Metrics {
 		m.backendPressure, m.backendRunning, m.backendWaiting, m.backendKV, m.duration,
 		m.backendCircuitState, m.backendCircuitFailures, m.poolGatewayInflight, m.poolWaiting,
 		m.poolAvailableBackends, m.poolPressure, m.poolState, m.queueWait, m.ttft, m.disconnects, m.backendFailures, m.retries,
-		m.inputTokens, m.outputTokens, m.cacheReadTokens, m.usageParseFails, m.usagePersistFail,
+		m.inputTokens, m.outputTokens, m.cacheReadTokens, m.usageParseFails, m.usageEncodingFail, m.usagePersistFail,
 		m.coordinationOperations, m.coordinationDecisions, m.coordinationLatency, m.postgresPool, m.postgresPoolFailures, m.configReconnects, m.configPollAge,
 		m.activeLeases, m.localLeaseHandles, m.renewFailures, m.lostLeases, m.pendingCompletions, m.droppedCompletions,
 		m.emergency, m.rateRejections, m.missingUsage, m.circuitCacheAge, m.circuitRefreshFailures,
@@ -425,6 +427,9 @@ func (m *Metrics) Complete(event gateway.RequestEvent) {
 		if event.Usage.CacheReadTokens != nil {
 			m.cacheReadTokens.WithLabelValues(client, model).Add(float64(*event.Usage.CacheReadTokens))
 		}
+	}
+	if event.UsageDiagnostic == "unsupported_encoding" {
+		m.usageEncodingFail.Inc()
 	}
 	if format, ok := usageParseFailureFormat(event.UsageParseFailure); ok {
 		m.usageParseFails.WithLabelValues(format).Inc()

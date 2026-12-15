@@ -47,6 +47,7 @@ type Result struct {
 	Cancelled         bool
 	Usage             *domain.TokenUsage
 	UsageParseFailure string
+	UsageDiagnostic   string
 	UpstreamFailure   string
 	Err               error
 }
@@ -218,7 +219,12 @@ func (p *Proxy) forwardOnce(
 	}
 	defer response.Body.Close()
 	result.Status = response.StatusCode
-	inspector := newUsageInspector(response.Header.Get("Content-Type"))
+	var inspector *usageInspector
+	if identityRepresentation(response.Header) {
+		inspector = newUsageInspector(response.Header.Get("Content-Type"))
+	} else {
+		result.UsageDiagnostic = "unsupported_encoding"
+	}
 	copier := responseCopier{
 		ctx:        ctx,
 		downstream: downstream,
@@ -328,6 +334,7 @@ func completeUsageInspection(result *Result, inspector *usageInspector) {
 	result.Usage = usage
 	if failed {
 		result.UsageParseFailure = format
+		result.UsageDiagnostic = inspector.diagnostic
 	}
 }
 

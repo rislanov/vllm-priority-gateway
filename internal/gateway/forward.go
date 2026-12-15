@@ -47,6 +47,7 @@ func (l *forwardLifecycle) finish(result proxy.Result, reservation ResponseCompl
 	l.event.RetryCount = result.RetryCount
 	l.event.Usage = result.Usage
 	l.event.UsageParseFailure = result.UsageParseFailure
+	l.event.UsageDiagnostic = result.UsageDiagnostic
 	l.event.UpstreamFailure = result.UpstreamFailure
 	if apiErr != nil {
 		l.event.Status = apiErr.HTTPStatus
@@ -351,6 +352,11 @@ func (s *Service) Forward(
 		return proxy.Result{}, reservation, apiErr
 	}
 
+	if !proxy.AcceptsIdentity(request.Headers) {
+		e := invalidRequest("Accept-Encoding must allow identity for inference")
+		e.HTTPStatus = http.StatusNotAcceptable
+		return proxy.Result{}, reservation, e
+	}
 	defer func() { lifecycle.event.TokenAdmission = resolved.tokenAdmission }()
 
 	lifecycle.admissionStarted = time.Now()

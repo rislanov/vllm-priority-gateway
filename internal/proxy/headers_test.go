@@ -57,3 +57,16 @@ func TestCopyResponseHeadersRemovesHopByHopTokens(t *testing.T) {
 		t.Fatalf("Content-Type = %q", to.Get("Content-Type"))
 	}
 }
+
+func TestIdentityOnlyForInference(t *testing.T) {
+	h := http.Header{"Accept-Encoding": {"gzip", "br"}, "Content-Encoding": {"gzip"}}
+	got := proxy.PrepareUpstreamHeaders(h, "id", 0, "")
+	if values := got.Values("Accept-Encoding"); len(values) != 1 || values[0] != "identity" || got.Get("Content-Encoding") != "gzip" {
+		t.Fatal(got)
+	}
+	for _, headers := range []http.Header{h, proxy.PrepareTokenizationHeaders(h, "id", "")} {
+		if values := headers.Values("Accept-Encoding"); len(values) != 2 || values[0] != "gzip" || values[1] != "br" {
+			t.Fatal(headers)
+		}
+	}
+}

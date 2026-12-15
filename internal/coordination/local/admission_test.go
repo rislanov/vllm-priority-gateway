@@ -166,3 +166,37 @@ func TestRejectedReceiptRetainsFutureSkewUntilStrictCleanupBoundary(t *testing.T
 		t.Fatalf("receipt survived strict cleanup boundary: %+v", atBoundary)
 	}
 }
+
+func TestUsageReplayAndUnknownReservationDebit(t *testing.T) {
+	now := time.Now().UTC()
+	c := local.NewAdmissionCoordinator(func() time.Time { return now })
+	ctx := context.Background()
+	usage := &coordination.TokenUsage{InputTokens: 12, OutputTokens: 2}
+	// At frozen time a missing usage report costs nothing. Only two actual
+	// completions can exhaust 28 TPM, regardless of their replay count.
+	for i, actual := range []*coordination.TokenUsage{nil, usage, usage, nil} {
+		req := tokenRequest(now, 100)
+		req.TokensPerMinute = 28
+		d, err := c.Acquire(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 3 {
+			if d.Reason != coordination.ReasonTPMExhausted {
+				t.Fatalf("expected TPM rejection: %+v", d)
+			}
+			return
+		}
+		if !d.Admitted() {
+			t.Fatalf("admit %d: %+v", i, d)
+		}
+		for range 2 {
+			if _, err := c.Complete(ctx, []coordination.LeaseCompletion{{Lease: d.Lease.Identity(), Usage: actual}}); err != nil {
+				t.Fatal(err)
+			}
+			if c.PoolOutstandingTokens(req.PoolID) != 0 || c.PoolInflight(req.PoolID) != 0 {
+				t.Fatal("completion leaked admission capacity")
+			}
+		}
+	}
+}

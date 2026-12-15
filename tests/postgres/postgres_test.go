@@ -503,16 +503,32 @@ func TestPostgresAdmissionRejectsFutureOperationTimestamp(t *testing.T) {
 
 func TestPostgresSoftTPMChargesActualUsageExactlyOnce(t *testing.T) {
 	store := openTestStore(t, os.Getenv("LLMGW_POSTGRES_TEST_DSN"))
-	fixture := createRateFixture(t, store, 0, 5)
+	fixture := createRateFixture(t, store, 0, 28)
 	coordinator := coordpostgres.NewAdmissionCoordinator(store, time.Second)
 	decision, err := coordinator.Acquire(context.Background(), admissionRequest(fixture, uuid.New()))
 	if err != nil || !decision.Admitted() {
 		t.Fatalf("acquire=%+v err=%v", decision, err)
 	}
-	completion := coordination.LeaseCompletion{Lease: decision.Lease.Identity(), Usage: &coordination.TokenUsage{InputTokens: 4, OutputTokens: 2}}
+	completion := coordination.LeaseCompletion{Lease: decision.Lease.Identity(), Usage: &coordination.TokenUsage{InputTokens: 12, OutputTokens: 2}}
 	if _, err := coordinator.Complete(context.Background(), []coordination.LeaseCompletion{completion}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := coordinator.Complete(context.Background(), []coordination.LeaseCompletion{completion}); err != nil {
+		t.Fatal(err)
+	}
+	var balance float64
+	if err := store.CoordinationPool().QueryRow(context.Background(), "SELECT balance FROM coordination_rate_state WHERE client_id=$1::bigint AND rate_kind='tpm'", fixture.client.ID).Scan(&balance); err != nil {
+		t.Fatal(err)
+	}
+	if balance < 13.99 || balance > 14.01 {
+		t.Fatalf("TPM balance after replay = %f, want 14", balance)
+	}
+	next, err := coordinator.Acquire(context.Background(), admissionRequest(fixture, uuid.New()))
+	if err != nil || !next.Admitted() {
+		t.Fatalf("second acquisition after replay=%+v, err=%v", next, err)
+	}
+	completion.Lease = next.Lease.Identity()
+	completion.Usage = &coordination.TokenUsage{InputTokens: 30}
 	if _, err := coordinator.Complete(context.Background(), []coordination.LeaseCompletion{completion}); err != nil {
 		t.Fatal(err)
 	}

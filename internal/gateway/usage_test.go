@@ -1,9 +1,11 @@
 package gateway_test
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,8 +17,10 @@ import (
 	"github.com/rislanov/vllm-priority-gateway/internal/admission"
 	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
 	"github.com/rislanov/vllm-priority-gateway/internal/apikey"
+	"github.com/rislanov/vllm-priority-gateway/internal/coordination/local"
 	"github.com/rislanov/vllm-priority-gateway/internal/domain"
 	"github.com/rislanov/vllm-priority-gateway/internal/gateway"
+	"github.com/rislanov/vllm-priority-gateway/internal/observability"
 	"github.com/rislanov/vllm-priority-gateway/internal/proxy"
 	"github.com/rislanov/vllm-priority-gateway/internal/registry"
 	"github.com/rislanov/vllm-priority-gateway/internal/routing"
@@ -154,7 +158,7 @@ func TestRequestEventUsageContainsStableLedgerAndProxyOutcome(t *testing.T) {
 
 func TestRequestEventUsageContainsParseFailureFormat(t *testing.T) {
 	observer := &usageRecordingObserver{}
-	forwarder := &usageCaptureForwarder{result: proxy.Result{Status: http.StatusOK, UsageParseFailure: "shape"}}
+	forwarder := &usageCaptureForwarder{result: proxy.Result{Status: http.StatusOK, UsageParseFailure: "shape", UsageDiagnostic: "invalid_usage"}}
 	service, rawKey := newUsageTestService(t, forwarder, observer, nil, nil)
 
 	_, _, apiErr := service.Forward(context.Background(), httptest.NewRecorder(), gateway.ForwardRequest{
@@ -165,7 +169,7 @@ func TestRequestEventUsageContainsParseFailureFormat(t *testing.T) {
 		t.Fatalf("Forward() API error = %+v", apiErr)
 	}
 	event := observer.SingleEvent(t)
-	if event.Usage != nil || event.UsageParseFailure != "shape" {
+	if event.Usage != nil || event.UsageParseFailure != "shape" || event.UsageDiagnostic != "invalid_usage" {
 		t.Fatalf("usage = %+v parse failure = %q, want nil/shape", event.Usage, event.UsageParseFailure)
 	}
 }
@@ -640,6 +644,11 @@ func newUsageTestServiceWithSnapshot(
 	configure func(*registry.Snapshot),
 ) (*gateway.Service, string) {
 	t.Helper()
+	return usageTestGateway(t, forwarder, observer, clock, backends, configure, nil)
+}
+
+func usageTestGateway(t *testing.T, forwarder gateway.Forwarder, observer gateway.Observer, clock *mutableClock, backends []domain.Backend, configure func(*registry.Snapshot), coordinator *local.AdmissionCoordinator) (*gateway.Service, string) {
+	t.Helper()
 	secret := []byte(strings.Repeat("s", 32))
 	rawKey := "llmgw_abcdefghijklmnopqrstuvwxyz012345"
 	client := domain.Client{
@@ -669,9 +678,164 @@ func newUsageTestServiceWithSnapshot(
 	if clock == nil {
 		clock = &mutableClock{current: time.Date(2026, time.August, 27, 15, 0, 0, 0, time.UTC)}
 	}
-	return gateway.New(gateway.Dependencies{
+	deps := gateway.Dependencies{
 		Registry: provider, HMACSecret: secret, Limiter: admission.NewLimiter(), Runtime: &recordingRuntime{values: values},
 		Router: routing.NewWithSessionAffinity(.02, 1, routing.FixedSource(0)), Forwarder: forwarder,
 		Observer: observer, Now: clock.Now,
-	}), rawKey
+	}
+	if coordinator != nil {
+		deps.Admission = coordinator
+	}
+	return gateway.New(deps), rawKey
+}
+
+type failedUsageStore struct{ panicUsageStore }
+
+func (*failedUsageStore) InsertUsageBatch(context.Context, []analytics.RequestRecord) error {
+	return errors.New("simulated write failure")
+}
+
+func TestCompressedClientUsageAccounting(t *testing.T) {
+	for _, tc := range []struct{ path, state string }{
+		{"/v1/chat/completions", "healthy"}, {"/v1/completions", "healthy"}, {"/v1/responses", "healthy"},
+		{"/v1/chat/completions", "retry"}, {"/v1/chat/completions", "closed"}, {"/v1/chat/completions", "failed"},
+	} {
+		t.Run(tc.path+"/"+tc.state, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				var out io.Writer = w
+				if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+					w.Header().Set("Content-Encoding", "gzip")
+					z := gzip.NewWriter(w)
+					defer z.Close()
+					out = z
+				}
+				data := `{"usage":{"prompt_tokens":12,"completion_tokens":2}}`
+				if r.URL.Path == "/v1/responses" {
+					data = `{"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":2}}}`
+				}
+				io.WriteString(out, "data: "+data+"\n\ndata: [DONE]\n\n")
+			}))
+			defer server.Close()
+			backends := []domain.Backend{retryBackend(20, "gpu", server.URL)}
+			retries := 0
+			if tc.state == "retry" {
+				bad := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+				defer bad.Close()
+				backends = []domain.Backend{retryBackend(20, "bad", bad.URL), retryBackend(21, "good", server.URL)}
+				retries = 1
+			}
+			clock := &mutableClock{current: time.Now().UTC()}
+			coord := local.NewAdmissionCoordinator(clock.Now)
+			events := &usageRecordingObserver{}
+			metrics := observability.NewMetrics()
+			rows := &panicUsageStore{}
+			var store analytics.RecordStore = rows
+			if tc.state == "failed" {
+				store = &failedUsageStore{}
+			}
+			recorder := analytics.NewRecorder(store, 0, metrics.UsagePersistenceFailure, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			defer recorder.Close(ctx)
+			if tc.state == "closed" {
+				if err := recorder.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc, key := usageTestGateway(t, proxy.New(server.Client()), observability.Multi(events, metrics, recorder), clock, backends, func(s *registry.Snapshot) {
+				client := s.Clients[1]
+				client.TokensPerMinute = 14
+				s.Clients[1] = client
+			}, coord)
+			req := gateway.ForwardRequest{Method: "POST", Path: tc.path, Headers: http.Header{"Accept-Encoding": {"gzip"}}, Body: []byte(`{"model":"public-model","stream":true}`), RequestID: "first", APIKey: key}
+			result, h, apiErr := svc.Forward(ctx, httptest.NewRecorder(), req)
+			svc.ResponseComplete(h)
+			if apiErr != nil || result.Err != nil || result.RetryCount != retries || result.Usage == nil || result.UsageParseFailure != "" {
+				t.Fatalf("result=%+v err=%+v", result, apiErr)
+			}
+			e := events.SingleEvent(t)
+			if e.Usage == nil || e.Usage.InputTokens != 12 || e.Usage.OutputTokens != 2 || e.RetryCount != retries || coord.PoolInflight(10) != 0 {
+				t.Fatalf("completion=%+v", e)
+			}
+			if err := recorder.Close(ctx); (err != nil) != (tc.state == "failed") {
+				t.Fatalf("close=%v", err)
+			}
+			switch tc.state {
+			case "closed":
+				if recorder.Snapshot().Closed != 1 {
+					t.Fatal(recorder.Snapshot())
+				}
+			case "failed":
+				if recorder.Snapshot().Failed != 1 {
+					t.Fatal(recorder.Snapshot())
+				}
+			default:
+				records := rows.Records()
+				if len(records) != 1 || records[0].InputTokens == nil || *records[0].InputTokens != 12 || records[0].OutputTokens == nil || *records[0].OutputTokens != 2 {
+					t.Fatalf("records=%+v", records)
+				}
+			}
+			scrape := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(scrape, httptest.NewRequest("GET", "/metrics", nil))
+			for _, sample := range []string{`llmgw_input_tokens_total{client="public-client",model="public-model"} 12`, `llmgw_output_tokens_total{client="public-client",model="public-model"} 2`} {
+				if !strings.Contains(scrape.Body.String(), sample+"\n") {
+					t.Errorf("missing %s", sample)
+				}
+			}
+			req.RequestID = "second"
+			_, h, apiErr = svc.Forward(ctx, httptest.NewRecorder(), req)
+			svc.ResponseComplete(h)
+			if apiErr == nil || apiErr.HTTPStatus != 429 {
+				t.Fatalf("expected TPM rejection, got %+v", apiErr)
+			}
+		})
+	}
+}
+
+type cancelUsageWriter struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w cancelUsageWriter) Flush() {
+	w.ResponseRecorder.Flush()
+	w.cancel()
+}
+
+func TestCompressedClientCancellationBeforeUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	clock := &mutableClock{current: time.Now().UTC()}
+	coord := local.NewAdmissionCoordinator(clock.Now)
+	events := &usageRecordingObserver{}
+	rows := &panicUsageStore{}
+	recorder := analytics.NewRecorder(rows, 0, nil, nil)
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	defer recorder.Close(ctx)
+	svc, key := usageTestGateway(t, proxy.New(server.Client()), observability.Multi(events, recorder), clock, []domain.Backend{retryBackend(20, "gpu", server.URL)}, nil, coord)
+	stream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result, h, _ := svc.Forward(stream, cancelUsageWriter{httptest.NewRecorder(), cancel}, gateway.ForwardRequest{
+		Method: "POST", Path: "/v1/chat/completions", Headers: http.Header{"Accept-Encoding": {"gzip"}},
+		Body: []byte(`{"model":"public-model","stream":true}`), RequestID: "cancel", APIKey: key,
+	})
+	svc.ResponseComplete(h)
+	if err := recorder.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	event := events.SingleEvent(t)
+	if !result.Cancelled || !event.Disconnect || event.Usage != nil || coord.PoolInflight(10) != 0 {
+		t.Fatalf("cancelled stream result=%+v event=%+v", result, event)
+	}
+	records := rows.Records()
+	if len(records) != 1 || records[0].UsageAvailable || records[0].InputTokens != nil || records[0].OutputTokens != nil {
+		t.Fatalf("cancelled stream records=%+v", records)
+	}
 }

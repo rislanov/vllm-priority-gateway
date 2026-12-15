@@ -60,20 +60,6 @@ type incrementalJSONValidator struct {
 	failed bool
 }
 
-func (v *incrementalJSONValidator) reset() {
-	v.state = jsonStateBeginValue
-	v.depth = 0
-	v.endTop = false
-	v.failed = false
-}
-
-func (v *incrementalJSONValidator) expectsTopLevelObjectKey() bool {
-	if v.depth != 1 || v.stack[0] != jsonParseObjectKey {
-		return false
-	}
-	return v.state == jsonStateBeginStringOrEmpty || v.state == jsonStateBeginString
-}
-
 func (v *incrementalJSONValidator) eof() bool {
 	if v.failed {
 		return false
