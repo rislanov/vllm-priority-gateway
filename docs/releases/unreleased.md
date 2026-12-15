@@ -98,3 +98,14 @@ Crashes and forced shutdowns can lose buffered records without a counter update.
 Recovery cannot reconstruct missing records. Totals, charts, CSV exports and
 cost estimates can have gaps even after health recovers. Drain HTTP before
 shutdown. Older replicas can still block and lack the drop counters.
+
+## Usage through gzip preferences and large SSE events
+
+Inference now requests identity encoding. Allow identity or remove explicit
+exclusions to avoid HTTP 406. Unexpected encoded upstream responses pass
+through with unknown usage and increment `llmgw_usage_unsupported_encoding_total`.
+The JSON depth limit is 256. The 64 KiB capture limit applies to each usage
+object, so large final Responses events can supply actual counts. A valid
+later event can restore usage after a parsing warning. Check
+`usageDiagnostic` and `usageAvailable` together and compare TPM by replica
+version during rollout. See [operator guidance](../operations.md#inference-compression-and-token-accounting).

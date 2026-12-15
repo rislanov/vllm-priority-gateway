@@ -231,14 +231,14 @@ func TestUsageInspectorSkipsInterimNullChatUsageAtEveryByteBoundary(t *testing.T
 	}
 }
 
-func TestUsageInspectorRejectsInvalidNonNullInterimSSEUsage(t *testing.T) {
+func TestUsageInspectorRecoversAfterInvalidNonNullInterimSSEUsage(t *testing.T) {
 	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":[]}\n\n" +
 		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":6}}\n\n"
 	inspector := newUsageInspector("text/event-stream")
 	inspector.Write([]byte(stream))
 	got, format, failed := inspector.Result()
-	if got != nil || !failed || format != "sse" {
-		t.Fatalf("usage=%+v format=%q failed=%v, want nil/sse/true", got, format, failed)
+	if got == nil || got.InputTokens != 14 || got.OutputTokens != 6 || !failed || format != "sse" {
+		t.Fatalf("usage=%+v format=%q failed=%v", got, format, failed)
 	}
 }
 
@@ -380,7 +380,7 @@ func TestUsageInspectorScopesSSEUsageToAuthoritativeFields(t *testing.T) {
 	}
 }
 
-func TestUsageInspectorDisablesAfterOversizedSSEEvent(t *testing.T) {
+func TestUsageInspectorSkipsLargeSSEPayload(t *testing.T) {
 	stream := "data: \"" + strings.Repeat("x", maxUsageCaptureSize+1) + "\"\n\n" +
 		"data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n"
 	inspector := newUsageInspector("text/event-stream")
@@ -388,7 +388,7 @@ func TestUsageInspectorDisablesAfterOversizedSSEEvent(t *testing.T) {
 		inspector.Write([]byte(stream[index : index+1]))
 	}
 	got, format, failed := inspector.Result()
-	if got != nil || !failed || format != "sse" {
+	if got == nil || got.InputTokens != 3 || got.OutputTokens != 2 || failed || format != "" {
 		t.Fatalf("usage=%+v format=%q failed=%v", got, format, failed)
 	}
 }

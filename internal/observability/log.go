@@ -48,6 +48,9 @@ func (l *Logger) Complete(event gateway.RequestEvent) {
 		slog.Bool("disconnect", event.Disconnect),
 		slog.Int("retryCount", event.RetryCount),
 	}
+	if event.UsageDiagnostic != "" {
+		attributes = append(attributes, slog.String("usageDiagnostic", event.UsageDiagnostic), slog.Bool("usageAvailable", event.Usage != nil))
+	}
 	if token := event.TokenAdmission; token.Enabled {
 		metadata := []any{slog.String("mode", string(token.Mode)), slog.Int64("preflightMs", token.PreflightDuration.Milliseconds())}
 		if token.Estimated {

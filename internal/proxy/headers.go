@@ -21,6 +21,7 @@ var hopByHopHeaders = []string{
 func PrepareUpstreamHeaders(source http.Header, requestID string, priority int, upstreamAPIKey string) http.Header {
 	headers := cloneEndToEndHeaders(source)
 	headers.Del("Authorization")
+	headers.Set("Accept-Encoding", "identity")
 	headers.Set("X-Request-Id", requestID)
 	headers.Set("X-Vllm-Priority", strconv.Itoa(priority))
 	if upstreamAPIKey != "" {
@@ -78,4 +79,49 @@ func cloneEndToEndHeaders(source http.Header) http.Header {
 		destination[canonical] = append([]string(nil), values...)
 	}
 	return destination
+}
+
+// AcceptsIdentity applies the explicit identity preference before the wildcard.
+// Only a valid zero weight excludes the unencoded representation.
+func AcceptsIdentity(headers http.Header) bool {
+	var identity, wildcard bool
+	for key, lines := range headers {
+		if !strings.EqualFold(key, "Accept-Encoding") {
+			continue
+		}
+		for _, line := range lines {
+			for item := range strings.SplitSeq(line, ",") {
+				coding, param, _ := strings.Cut(item, ";")
+				coding = strings.TrimSpace(coding)
+				name, value, _ := strings.Cut(param, "=")
+				zero := false
+				if strings.EqualFold(strings.TrimSpace(name), "q") {
+					switch strings.TrimSpace(value) {
+					case "0", "0.", "0.0", "0.00", "0.000":
+						zero = true
+					}
+				}
+				if strings.EqualFold(coding, "identity") {
+					if !zero {
+						return true
+					}
+					identity = true
+				} else if coding == "*" && zero {
+					wildcard = true
+				}
+			}
+		}
+	}
+	return !identity && !wildcard
+}
+
+func identityRepresentation(headers http.Header) bool {
+	for _, line := range headers.Values("Content-Encoding") {
+		for encoding := range strings.SplitSeq(line, ",") {
+			if value := strings.TrimSpace(encoding); value != "" && !strings.EqualFold(value, "identity") {
+				return false
+			}
+		}
+	}
+	return true
 }

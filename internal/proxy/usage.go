@@ -17,57 +17,60 @@ const (
 )
 
 type usageInspector struct {
-	format    string
-	disabled  bool
-	failed    bool
-	finalized bool
-	usage     *domain.TokenUsage
+	format, diagnostic string
+	finalized          bool
+	usage              *domain.TokenUsage
+	document
+	sse sseReader
+}
 
-	jsonValidator         incrementalJSONValidator
-	jsonInString          bool
-	jsonEscaped           bool
-	jsonStringMatches     bool
-	jsonStringPosition    int
-	jsonStringIsTopKey    bool
-	jsonUsageKey          bool
-	jsonAwaitingValue     bool
-	jsonCapturing         bool
-	jsonCaptureBase       int
-	jsonCapture           []byte
-	invalidUsageCandidate bool
+// document is reset at each event boundary. Candidates remain provisional
+// until the entire envelope validates, even when type follows response.
+type document struct {
+	validator           incrementalJSONValidator
+	top, nested         candidate
+	response, completed bool
+	key                 string
+	token               [2 + 6*len("response.completed")]byte
+	tokenSize           int
+	readingType         bool
+	captureDepth        int
+	jsonCapture         []byte
+}
 
-	sseEvent     []byte
-	sseLineStart int
+type candidate struct {
+	usage      *domain.TokenUsage
+	diagnostic string
 }
 
 func newUsageInspector(contentType string) *usageInspector {
-	inspector := &usageInspector{}
-	mediaType, _, err := mime.ParseMediaType(contentType)
+	i := &usageInspector{}
+	media, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		return inspector
+		return i
 	}
-	mediaType = strings.ToLower(mediaType)
 	switch {
-	case mediaType == "text/event-stream":
-		inspector.format = "sse"
-		inspector.sseEvent = make([]byte, 0, 1024)
-	case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
-		inspector.format = "json"
-		inspector.jsonCapture = make([]byte, 0, 256)
-		inspector.jsonValidator.reset()
+	case media == "text/event-stream":
+		i.format = "sse"
+	case media == "application/json" || strings.HasSuffix(media, "+json"):
+		i.format = "json"
 	}
-	return inspector
+	return i
 }
 
 func (i *usageInspector) Write(data []byte) {
-	if i == nil || i.disabled || i.finalized || len(data) == 0 {
+	if i == nil || i.finalized {
 		return
 	}
 	switch i.format {
 	case "json":
-		i.writeJSON(data)
+		for _, b := range data {
+			i.document.feed(b, false)
+		}
 	case "sse":
-		i.writeSSE(data)
+		for _, b := range data {
+			i.feedSSE(b)
+		}
 	}
 }
 
@@ -79,201 +82,266 @@ func (i *usageInspector) Result() (*domain.TokenUsage, string, bool) {
 		i.finalized = true
 		switch i.format {
 		case "json":
-			if !i.jsonValidator.eof() {
-				i.failed = true
-				i.usage = nil
-			}
+			i.finishDocument()
 		case "sse":
-			if !i.disabled && len(i.sseEvent) > 0 {
-				i.consumeSSEEvent(i.sseEvent)
-				i.sseEvent = nil
-				i.sseLineStart = 0
+			if i.sse.hasPayload() {
+				i.usage = nil
+				i.diagnostic = "truncated_event"
 			}
 		}
 	}
-	if i.failed {
+	if i.diagnostic != "" {
 		return i.usage, i.format, true
 	}
 	return i.usage, "", false
 }
 
-func (i *usageInspector) writeJSON(data []byte) {
-	const usageKey = "usage"
-	for _, current := range data {
-		if i.disabled {
-			return
-		}
-		if i.jsonCapturing && !i.appendJSONCapture(current) {
-			return
-		}
-		startsTopLevelKey := !i.jsonInString && current == '"' && i.jsonValidator.expectsTopLevelObjectKey()
-
-		if !i.jsonInString && !i.jsonCapturing && i.jsonUsageKey && !isJSONWhitespace(current) {
-			i.jsonUsageKey = false
-			if current == ':' {
-				i.jsonAwaitingValue = true
-			}
-		} else if !i.jsonInString && !i.jsonCapturing && i.jsonAwaitingValue && !isJSONWhitespace(current) {
-			i.jsonAwaitingValue = false
-			if current == '{' {
-				i.jsonCapturing = true
-				i.jsonCaptureBase = i.jsonValidator.depth
-				i.jsonCapture = i.jsonCapture[:0]
-				if !i.appendJSONCapture(current) {
-					return
-				}
-			} else {
-				i.failed = true
-				i.invalidUsageCandidate = true
-				i.usage = nil
-			}
-		}
-
-		op := i.jsonValidator.stepByte(current)
-		if op == jsonScanError {
-			i.disableInspection()
-			return
-		}
-		if i.jsonInString {
-			if i.jsonEscaped {
-				i.jsonEscaped = false
-				i.jsonStringMatches = false
-				continue
-			}
-			switch current {
-			case '\\':
-				i.jsonEscaped = true
-				i.jsonStringMatches = false
-			case '"':
-				i.jsonInString = false
-				if !i.jsonCapturing && i.jsonStringIsTopKey {
-					i.jsonUsageKey = i.jsonStringMatches && i.jsonStringPosition == len(usageKey)
-				}
-			default:
-				if i.jsonStringMatches {
-					if i.jsonStringPosition >= len(usageKey) || current != usageKey[i.jsonStringPosition] {
-						i.jsonStringMatches = false
-					}
-				}
-				i.jsonStringPosition++
-			}
-			continue
-		}
-		if current == '"' {
-			i.jsonInString = true
-			i.jsonEscaped = false
-			i.jsonStringMatches = startsTopLevelKey
-			i.jsonStringPosition = 0
-			i.jsonStringIsTopKey = startsTopLevelKey
-		}
-		if i.jsonCapturing && op == jsonScanEndObject && i.jsonValidator.depth == i.jsonCaptureBase {
-			i.jsonCapturing = false
-			i.consumeUsageObject(i.jsonCapture)
-			i.jsonCapture = i.jsonCapture[:0]
-		}
-	}
-}
-
-func (i *usageInspector) appendJSONCapture(current byte) bool {
-	if len(i.jsonCapture) == maxUsageCaptureSize {
-		i.disableInspection()
-		return false
-	}
-	i.jsonCapture = append(i.jsonCapture, current)
-	return true
-}
-
-func (i *usageInspector) writeSSE(data []byte) {
-	for _, current := range data {
-		if len(i.sseEvent) == maxUsageCaptureSize {
-			i.disableInspection()
-			return
-		}
-		i.sseEvent = append(i.sseEvent, current)
-		if current != '\n' {
-			continue
-		}
-		line := i.sseEvent[i.sseLineStart : len(i.sseEvent)-1]
-		line = bytes.TrimSuffix(line, []byte{'\r'})
-		if len(line) != 0 {
-			i.sseLineStart = len(i.sseEvent)
-			continue
-		}
-		i.consumeSSEEvent(i.sseEvent[:i.sseLineStart])
-		i.sseEvent = i.sseEvent[:0]
-		i.sseLineStart = 0
-	}
-}
-
-func (i *usageInspector) consumeSSEEvent(event []byte) {
-	var dataLines [][]byte
-	for _, line := range bytes.Split(event, []byte{'\n'}) {
-		line = bytes.TrimSuffix(line, []byte{'\r'})
-		if len(line) == 0 || line[0] == ':' {
-			continue
-		}
-		field, value, found := bytes.Cut(line, []byte{':'})
-		if !found {
-			field = line
-			value = nil
-		}
-		if !bytes.Equal(field, []byte("data")) {
-			continue
-		}
-		if len(value) > 0 && value[0] == ' ' {
-			value = value[1:]
-		}
-		dataLines = append(dataLines, value)
-	}
-	if len(dataLines) == 0 {
-		return
-	}
-	payload := bytes.Join(dataLines, []byte{'\n'})
-	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
-		return
-	}
-	value, ok := decodeJSONValue(payload)
-	if !ok {
-		i.failed = true
-		return
-	}
-	candidate, found := findAuthoritativeSSEUsage(value)
-	if !found {
-		return
-	}
-	i.consumeNormalizedUsage(candidate)
-}
-
-func (i *usageInspector) consumeUsageObject(object []byte) {
-	value, ok := decodeJSONValue(object)
-	if !ok {
-		i.failed = true
-		return
-	}
-	i.consumeNormalizedUsage(value)
-}
-
-func (i *usageInspector) consumeNormalizedUsage(value any) {
-	usage, valid, validationFailed := normalizeTokenUsage(value)
-	if validationFailed {
-		i.failed = true
-	}
-	if !valid {
-		i.invalidUsageCandidate = true
+func (i *usageInspector) finishDocument() {
+	if !i.validator.eof() {
 		i.usage = nil
-	} else if !i.invalidUsageCandidate {
-		i.usage = usage
+		i.diagnostic = "invalid_json"
+		return
+	}
+	selected := i.top
+	if selected == (candidate{}) && i.completed {
+		selected = i.nested
+		if selected == (candidate{}) {
+			selected.diagnostic = "invalid_usage"
+		}
+	}
+	if selected != (candidate{}) {
+		i.usage = selected.usage
+		if selected.diagnostic != "" {
+			i.diagnostic = selected.diagnostic
+		}
 	}
 }
 
-func (i *usageInspector) disableInspection() {
-	i.disabled = true
-	i.failed = true
-	i.usage = nil
-	i.jsonCapture = nil
-	i.sseEvent = nil
+func (d *document) feed(b byte, sse bool) {
+	v := &d.validator
+	if v.failed {
+		return
+	}
+	if d.tokenSize > 0 {
+		d.feedToken(b)
+	} else if d.captureDepth == 0 && (v.depth == 1 || d.response && v.depth == 2) {
+		d.inspectField(b, sse)
+	}
+	op := v.stepByte(b)
+	if op == jsonScanEndObject && v.depth == 1 {
+		d.response = false
+	}
+	if d.captureDepth == 0 {
+		return
+	}
+	target := d.destination(d.captureDepth)
+	if len(d.jsonCapture) == maxUsageCaptureSize {
+		target.diagnostic = "usage_too_large"
+	} else {
+		if len(d.jsonCapture) == cap(d.jsonCapture) {
+			buf := make([]byte, len(d.jsonCapture), min(maxUsageCaptureSize, max(256, 2*len(d.jsonCapture))))
+			copy(buf, d.jsonCapture)
+			d.jsonCapture = buf
+		}
+		d.jsonCapture = append(d.jsonCapture, b)
+	}
+	if op == jsonScanEndObject && v.depth == d.captureDepth {
+		if target.diagnostic == "" {
+			value, _ := decodeJSONValue(d.jsonCapture)
+			usage, valid, warning := normalizeTokenUsage(value)
+			target.usage = usage
+			if !valid || warning {
+				target.diagnostic = "invalid_usage"
+			}
+		}
+		d.captureDepth = 0
+		d.jsonCapture = d.jsonCapture[:0]
+	}
 }
 
+func (d *document) inspectField(b byte, sse bool) {
+	v := &d.validator
+	switch v.state {
+	case jsonStateBeginStringOrEmpty, jsonStateBeginString:
+		if b == '"' {
+			d.key = ""
+			d.startToken(false)
+		}
+	case jsonStateBeginValue:
+		if isJSONWhitespace(b) || v.stack[v.depth-1] != jsonParseObjectValue {
+			return
+		}
+		key := d.key
+		d.key = ""
+		switch {
+		case key == "usage":
+			target := d.destination(v.depth)
+			*target = candidate{}
+			if b == '{' {
+				d.captureDepth = v.depth
+			} else if !(sse && v.depth == 1 && b == 'n') {
+				target.diagnostic = "invalid_usage"
+			}
+		case sse && v.depth == 1 && key == "response":
+			d.response = b == '{'
+			d.nested = candidate{}
+		case sse && v.depth == 1 && key == "type":
+			d.completed = false
+			if b == '"' {
+				d.startToken(true)
+			}
+		}
+	}
+}
+
+// Only keys on the two relevant paths and the type string need decoding.
+// The longest match fits even if every ASCII character is a Unicode escape.
+func (d *document) feedToken(b byte) {
+	if d.tokenSize == len(d.token) {
+		d.tokenSize = 0
+		return
+	}
+	d.token[d.tokenSize] = b
+	d.tokenSize++
+	if b != '"' || d.validator.state != jsonStateInString {
+		return
+	}
+	raw := d.token[:d.tokenSize]
+	d.tokenSize = 0
+	var value string
+	if bytes.IndexByte(raw, '\\') >= 0 {
+		_ = json.Unmarshal(raw, &value)
+	} else {
+		value = string(raw[1 : len(raw)-1])
+	}
+	if d.readingType {
+		d.completed = value == "response.completed"
+	} else {
+		d.key = value
+	}
+}
+
+func (d *document) startToken(isType bool) {
+	d.readingType = isType
+	d.token[0] = '"'
+	d.tokenSize = 1
+}
+
+func (d *document) destination(depth int) *candidate {
+	if depth == 1 {
+		return &d.top
+	}
+	return &d.nested
+}
+
+// Match only the field prefix. Ignored fields and arbitrary data lines
+// never accumulate. A broken JSON document stays failed until a blank line.
+type sseReader struct {
+	bom             int
+	line            int
+	hasData, skipLF bool
+	done            int
+}
+
+const (
+	dataField   = len("data")
+	ignoredLine = -1
+	afterColon  = 5
+	inData      = 6
+)
+
+// A zero match length means only whitespace has arrived. Neither a
+// keepalive nor a complete terminator can supersede reported usage.
+func (s *sseReader) hasPayload() bool {
+	return s.done != 0 && s.done != len("[DONE]")
+}
+
+func (i *usageInspector) feedSSE(b byte) {
+	s := &i.sse
+	const bom = "\xef\xbb\xbf"
+	if s.bom < len(bom) {
+		if b == bom[s.bom] {
+			s.bom++
+			return
+		}
+		if s.bom > 0 {
+			s.line = ignoredLine
+		}
+		s.bom = len(bom)
+	}
+	if s.skipLF {
+		s.skipLF = false
+		if b == '\n' {
+			return
+		}
+	}
+	if b == '\r' || b == '\n' {
+		s.skipLF = b == '\r'
+		switch s.line {
+		case dataField:
+			i.startData()
+		case 0:
+			if s.hasData {
+				if s.hasPayload() {
+					i.finishDocument()
+				}
+				i.document = document{jsonCapture: i.jsonCapture[:0]}
+				s.hasData = false
+				s.done = 0
+			}
+		}
+		s.line = 0
+		return
+	}
+	switch s.line {
+	case ignoredLine:
+		return
+	case afterColon:
+		s.line = inData
+		if b == ' ' {
+			return
+		}
+	case inData:
+	case dataField:
+		if b == ':' {
+			i.startData()
+			s.line = afterColon
+		} else {
+			s.line = ignoredLine
+		}
+		return
+	default:
+		if b == "data"[s.line] {
+			s.line++
+		} else {
+			s.line = ignoredLine
+		}
+		return
+	}
+	i.feedData(b)
+}
+
+func (i *usageInspector) startData() {
+	if i.sse.hasData {
+		i.feedData('\n')
+	}
+	i.sse.hasData = true
+}
+
+func (i *usageInspector) feedData(b byte) {
+	const marker = "[DONE]"
+	n := i.sse.done
+	if n >= 0 {
+		switch {
+		case (n == 0 || n == len(marker)) && isJSONWhitespace(b):
+		case n < len(marker) && b == marker[n]:
+			i.sse.done++
+		default:
+			i.sse.done = -1
+		}
+	}
+	i.document.feed(b, true)
+}
 func decodeJSONValue(data []byte) (any, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -284,28 +352,6 @@ func decodeJSONValue(data []byte) (any, bool) {
 	var extra any
 	return value, decoder.Decode(&extra) == io.EOF
 }
-
-func findAuthoritativeSSEUsage(root any) (any, bool) {
-	object, ok := root.(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	if usage, found := object["usage"]; found && usage != nil {
-		return usage, true
-	}
-	if eventType, _ := object["type"].(string); eventType != "response.completed" {
-		return nil, false
-	}
-	response, ok := object["response"].(map[string]any)
-	if !ok {
-		return nil, true
-	}
-	if usage, found := response["usage"]; found {
-		return usage, true
-	}
-	return nil, true
-}
-
 func normalizeTokenUsage(value any) (*domain.TokenUsage, bool, bool) {
 	object, ok := value.(map[string]any)
 	if !ok {

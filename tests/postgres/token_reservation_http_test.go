@@ -76,6 +76,9 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 		if payload["model"] != "upstream" || payload["max_completion_tokens"] != float64(500) {
 			t.Errorf("wrong forwarded payload: %#v", payload)
 		}
+		if got := r.Header.Get("Accept-Encoding"); got != "identity" {
+			t.Errorf("generation Accept-Encoding=%q", got)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+generatedSentinel+"\"}}]}\n\n")
 		w.(http.Flusher).Flush()
@@ -84,6 +87,7 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
+		io.WriteString(w, `data: {"usage":{"prompt_tokens":12,"completion_tokens":2}}`+"\n\n")
 		io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
@@ -127,6 +131,7 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+raw)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Encoding", "gzip")
 		return gateways[replica].Client().Do(req)
 	}
 	firstCtx, cancel := context.WithCancel(ctx)
@@ -206,6 +211,21 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 		t.Fatalf("synthetic generated content was not delivered: %v", err)
 	}
 
+	// Wait for the asynchronous completion before checking receipts.
+	for {
+		var active int
+		if err := db.CoordinationPool().QueryRow(ctx, "SELECT count(*) FROM request_leases").Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+		if active == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("completed stream leaked its reservation")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	t.Run("TestTokenReservationPrivacy", func(t *testing.T) {
 		failTokenize.Store(true)
 		failed, err := call(ctx, 1)
@@ -221,12 +241,12 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 			server.Close()
 		}
 		var receipts string
-		var actualCount int
+		var actualCount, matched int
 		if err := db.CoordinationPool().QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(o))::text,''),
-			count(token_actual_input)+count(token_actual_output) FROM admission_operations o`).Scan(&receipts, &actualCount); err != nil {
+			count(token_actual_input)+count(token_actual_output), count(*) FILTER (WHERE token_actual_input=12 AND token_actual_output=2) FROM admission_operations o`).Scan(&receipts, &actualCount, &matched); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(receipts, "ReservedTokens") || actualCount != 0 {
+		if !strings.Contains(receipts, "ReservedTokens") || actualCount != 2 || matched != 1 {
 			t.Fatalf("receipt metadata missing or unknown usage persisted as an amount: actual columns=%d", actualCount)
 		}
 		scrape := httptest.NewRecorder()
@@ -241,8 +261,8 @@ func TestPostgresTokenReservationTwoHTTPGatewaysCancellation(t *testing.T) {
 				}
 			}
 		}
-		if !strings.Contains(logs.String(), `"usageKnown":false`) || strings.Contains(logs.String(), `"actualInputTokens"`) {
-			t.Error("structured logs must retain unknown usage without an actual amount")
+		if !strings.Contains(logs.String(), `"usageKnown":false`) || strings.Count(logs.String(), `"actualInputTokens":12`) != 1 || strings.Count(logs.String(), `"actualOutputTokens":2`) != 1 {
+			t.Error("expected one known completion and one unmetered cancellation")
 		}
 		if !strings.Contains(scrape.Body.String(), `llmgw_admission_reservation_events_total{action="reconciled",mode="normal",priority_class="normal",reason="none",usage="unknown"}`) {
 			t.Error("missing PostgreSQL reconciliation event")

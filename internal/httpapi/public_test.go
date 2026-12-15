@@ -1169,15 +1169,17 @@ type staticLoader struct{ data registry.Data }
 func (l staticLoader) LoadSnapshot(context.Context) (registry.Data, error) { return l.data, nil }
 
 type runtimeStub struct {
-	mu           sync.Mutex
-	pool         domain.PoolRuntime
-	runtimes     map[int64]domain.BackendRuntime
-	poolInflight int
+	poolAttempts, backendAttempts int
+	mu                            sync.Mutex
+	pool                          domain.PoolRuntime
+	runtimes                      map[int64]domain.BackendRuntime
+	poolInflight                  int
 }
 
 func (r *runtimeStub) PoolSnapshot(int64, time.Time) domain.PoolRuntime { return r.pool }
 func (r *runtimeStub) AcquirePool(_ int64, maximum int) (func(), bool) {
 	r.mu.Lock()
+	r.poolAttempts++
 	if maximum > 0 && r.poolInflight >= maximum {
 		r.mu.Unlock()
 		return nil, false
@@ -1202,6 +1204,7 @@ func (r *runtimeStub) Snapshot(backendID int64, _ time.Time) domain.BackendRunti
 }
 func (r *runtimeStub) AcquireBackend(expected domain.Backend, _ time.Time) (func(domain.InferenceOutcome), bool) {
 	r.mu.Lock()
+	r.backendAttempts++
 	backendID := expected.ID
 	runtime, exists := r.runtimes[backendID]
 	if !exists {
@@ -1656,5 +1659,59 @@ func TestInferenceStreamField(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestIdentityNegotiationBeforeAdmission(t *testing.T) {
+	raw, key := testKey(t)
+	const valid = `{"model":"public-model"}`
+	for _, path := range []string{"/v1/completions", "/v1/chat/completions", "/v1/responses"} {
+		for _, tc := range []struct {
+			lines       []string
+			body, token string
+			status      int
+		}{
+			{nil, valid, raw, 200}, {[]string{""}, valid, raw, 200}, {[]string{"gzip"}, valid, raw, 200},
+			{[]string{"*;q=0", "IdEnTiTy;Q=0.001"}, valid, raw, 200},
+			{[]string{"identity;q=1, *;q=0"}, valid, raw, 200},
+			{[]string{"gzip, identity;q=0"}, valid, raw, 406},
+			{[]string{"br", "gzip, IdEntitY ; Q=0.000"}, valid, raw, 406},
+			{[]string{"*;q=0"}, valid, raw, 406},
+			{[]string{"identity;q=0"}, valid, "invalid", 401},
+			{[]string{"identity;q=0"}, `{"model":"other"}`, raw, 403},
+			{[]string{"identity;q=0"}, `{"model":"public-model","stream":"true"}`, raw, 400},
+		} {
+			f := &capturingForwarder{}
+			h, rt := newFixture(t, fixtureOptions{client: enabledClient(), key: key, forwarder: f})
+			req := httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			for _, v := range tc.lines {
+				req.Header.Add("Accept-Encoding", v)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Errorf("%s %q status %d want %d: %s", path, tc.lines, w.Code, tc.status, w.Body)
+				continue
+			}
+			if tc.status != 200 {
+				if f.Calls() != 0 || rt.poolAttempts != 0 || rt.backendAttempts != 0 {
+					t.Errorf("unexpected admission %s %q", path, tc.lines)
+				}
+				var envelope httpapi.ErrorEnvelope
+				if json.Unmarshal(w.Body.Bytes(), &envelope) != nil || envelope.Error.Code == "" {
+					t.Errorf("missing error envelope %s", w.Body)
+				}
+			}
+		}
+	}
+	h, _ := newFixture(t, fixtureOptions{client: enabledClient(), key: key})
+	req := httptest.NewRequest("GET", "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	req.Header.Set("Accept-Encoding", "identity;q=0")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
 	}
 }

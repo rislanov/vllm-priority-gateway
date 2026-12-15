@@ -80,6 +80,7 @@ type RequestEvent struct {
 	RetryCount        int
 	Usage             *domain.TokenUsage
 	UsageParseFailure string
+	UsageDiagnostic   string
 	SoftTPMExpected   bool
 	UpstreamFailure   string
 	TokenAdmission    TokenAdmissionEvent

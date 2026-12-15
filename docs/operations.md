@@ -388,3 +388,35 @@ Scope both selectors by deployment for shared monitoring. Alert when
 `llmgw_usage_queue_depth / llmgw_usage_queue_capacity > 0.8` lasts five minutes.
 Canary on a compatible schema and compare Critical latency and counters per
 replica before expanding. Follow the schema 8 maintenance procedure separately.
+
+### Inference compression and token accounting
+
+Chat Completions, Completions and Responses request `Accept-Encoding: identity`
+on every upstream attempt, including retries. This lets the gateway inspect
+usage without buffering or decompressing generated output. Allow extra
+network bandwidth. Request body encoding and tokenization are unchanged.
+
+Clients that exclude identity (for example `gzip, identity;q=0` or `*;q=0`)
+receive HTTP 406 after request validation and before admission. Remove the
+exclusion or send `gzip, identity;q=1`. A plain `gzip` preference works.
+If an upstream still encodes its response, the gateway forwards the bytes
+and encoding unchanged. Usage remains unknown. Check
+`llmgw_usage_unsupported_encoding_total` and disable response compression
+in the upstream or intervening proxy.
+
+The JSON inspector allows 256 nesting levels and captures at most 65,536
+bytes per usage object, including braces. SSE events can be larger. Only
+complete events count. A non-null top-level usage takes precedence over
+`response.usage` in a `response.completed` event. Malformed, truncated or
+oversized authoritative data clears earlier counts. A later valid event
+can restore them. Invalid cache details alone leave input and output intact.
+
+Completion logs pair `usageDiagnostic` with `usageAvailable` on warnings.
+For example, `usage_too_large` with available usage indicates recovery.
+Compare `llmgw_usage_parse_failures_total` by format with
+`llmgw_coordination_missing_usage_total` for unavailable accounting and
+`llmgw_usage_persistence_failures_total` for failed writes. Missing usage
+alone produces no parsing warning. Unknown usage releases the reservation
+without charging an estimate. Compare usage coverage and soft TPM rejections
+by replica version during rollout. Corrected counts can increase reported
+TPM and cause limits to be reached sooner.
