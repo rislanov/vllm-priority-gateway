@@ -912,7 +912,8 @@ type reconcileHistoryRuntime struct {
 	latest []int64
 }
 
-func (r *reconcileHistoryRuntime) Reconcile(backends []domain.Backend) error {
+func (r *reconcileHistoryRuntime) ReconcileCurrent(current func() []domain.Backend) error {
+	backends := current()
 	ids := make([]int64, 0, len(backends))
 	for _, backend := range backends {
 		ids = append(ids, backend.ID)
@@ -965,7 +966,8 @@ func (s *cancellingStore) RevokeAPIKey(ctx context.Context, id int64) error {
 	return err
 }
 
-func (r *adminRuntimeStub) Reconcile(backends []domain.Backend) error {
+func (r *adminRuntimeStub) ReconcileCurrent(current func() []domain.Backend) error {
+	backends := current()
 	r.mu.Lock()
 	r.reconciles++
 	for _, backend := range backends {

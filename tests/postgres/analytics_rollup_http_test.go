@@ -26,7 +26,7 @@ const analyticsBenchPassword = "analytics-test-password"
 
 type analyticsTestRuntime struct{}
 
-func (analyticsTestRuntime) Reconcile([]domain.Backend) error { return nil }
+func (analyticsTestRuntime) ReconcileCurrent(func() []domain.Backend) error { return nil }
 
 func (analyticsTestRuntime) Snapshot(int64, time.Time) domain.BackendRuntime {
 	return domain.BackendRuntime{}

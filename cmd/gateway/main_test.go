@@ -565,7 +565,7 @@ type runtimeMetricsStub struct {
 
 func (s runtimeMetricsStub) PoolSnapshot(int64, time.Time) domain.PoolRuntime { return s.pool }
 func (s runtimeMetricsStub) Snapshot(int64, time.Time) domain.BackendRuntime  { return s.backend }
-func (runtimeMetricsStub) Reconcile([]domain.Backend) error                   { return nil }
+func (runtimeMetricsStub) ReconcileCurrent(func() []domain.Backend) error     { return nil }
 
 type runtimeMetricsMapStub struct {
 	pools    map[int64]domain.PoolRuntime

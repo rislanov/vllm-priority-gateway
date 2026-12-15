@@ -144,6 +144,7 @@ func newGatewayApplication(
 		return pools
 	})
 
+	currentBackends := func() []domain.Backend { return registryValue.Snapshot().Backends() }
 	var manager *monitor.Manager
 	var leaseManager *coordination.LeaseManager
 	var recoveryManager *coordination.RecoveryManager
@@ -164,7 +165,7 @@ func newGatewayApplication(
 				return err
 			}
 			revisionGuard.ObservePublished(registryValue.Snapshot().Revision)
-			return manager.Reconcile(backends(registryValue.Snapshot()))
+			return manager.ReconcileCurrent(currentBackends)
 		}
 		recoveryManager = coordination.NewRecoveryManager(coordination.RecoverySteps{
 			Ping: func(recoveryCtx context.Context) error {
@@ -248,7 +249,7 @@ func newGatewayApplication(
 		},
 	})
 	application.manager = manager
-	if err := manager.Reconcile(backends(registryValue.Snapshot())); err != nil {
+	if err := manager.ReconcileCurrent(currentBackends); err != nil {
 		return nil, fmt.Errorf("start backend monitoring: %w", err)
 	}
 
@@ -440,14 +441,6 @@ func (a *gatewayApplication) Close(ctx context.Context) error {
 		}
 	})
 	return a.closeErr
-}
-
-func backends(snapshot *registry.Snapshot) []domain.Backend {
-	values := make([]domain.Backend, 0, len(snapshot.BackendsByID))
-	for _, backend := range snapshot.BackendsByID {
-		values = append(values, backend)
-	}
-	return values
 }
 
 func availableBackends(view httpapi.AdminView) int {
