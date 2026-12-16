@@ -98,9 +98,9 @@ This path connects the published gateway to vLLM servers you already operate. Th
 2. Start the released image with persistent SQLite state:
 
    ```console
-   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.8.0
+   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.9.0
    docker volume create llmgw-data
-   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.8.0
+   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.9.0
    ```
 
 3. Open `http://127.0.0.1:8080/admin`, then create:
@@ -130,7 +130,10 @@ For a self-contained GPU environment with two real vLLM instances, release check
 
 ## Admin UI
 
-The UI is embedded in the gateway; there is no separate frontend deployment.
+The gateway serves the embedded UI at `/admin` by default. If a reverse proxy
+strips a path prefix, set `LLMGW_ADMIN_BASE_PATH` to the full public path, such
+as `/api/my-gateway/admin`. See the [proxy example](docs/deployment.md#admin-ui-behind-a-prefix-stripping-proxy)
+and [v0.9.0 upgrade guide](docs/releases/v0.9.0.md#upgrade-from-v080).
 
 ### Gateway and backend status
 

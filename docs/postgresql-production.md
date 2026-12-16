@@ -242,7 +242,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: gateway
-          image: ghcr.io/rislanov/vllm-priority-gateway:0.8.0
+          image: ghcr.io/rislanov/vllm-priority-gateway:0.9.0
           env:
             - name: LLMGW_SHUTDOWN_GRACE_PERIOD
               value: "30s"

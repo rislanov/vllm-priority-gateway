@@ -96,9 +96,9 @@ Gateway **не** развёртывает модели, не планирует 
 2. Запустите опубликованный образ с постоянным SQLite volume:
 
    ```console
-   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.8.0
+   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.9.0
    docker volume create llmgw-data
-   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.8.0
+   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.9.0
    ```
 
 3. Откройте `http://127.0.0.1:8080/admin` и создайте:
@@ -128,7 +128,10 @@ Gateway **не** развёртывает модели, не планирует 
 
 ## Admin UI
 
-UI встроен в gateway; отдельное frontend-развёртывание не требуется.
+Встроенный интерфейс по умолчанию доступен по адресу `/admin`. Если обратный
+прокси удаляет префикс пути, укажите в `LLMGW_ADMIN_BASE_PATH` полный внешний
+путь, например `/api/my-gateway/admin`. См. [пример настройки прокси](docs/deployment.md#admin-ui-behind-a-prefix-stripping-proxy)
+и [инструкцию по обновлению до v0.9.0](docs/releases/v0.9.0.md#upgrade-from-v080).
 
 ### Состояние gateway и backend-серверов
 
