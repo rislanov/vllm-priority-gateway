@@ -19,6 +19,7 @@ type adminCSRFContextKey struct{}
 type AdminSecurityConfig struct {
 	Username     string
 	Password     string
+	BasePath     string
 	SecureCookie bool
 	Random       io.Reader
 }
@@ -26,6 +27,7 @@ type AdminSecurityConfig struct {
 type AdminSecurity struct {
 	usernameDigest [sha256.Size]byte
 	passwordDigest [sha256.Size]byte
+	basePath       string
 	secureCookie   bool
 	random         io.Reader
 	randomMu       sync.Mutex
@@ -41,7 +43,11 @@ func NewAdminSecurity(config AdminSecurityConfig) (*AdminSecurity, error) {
 	if config.Random == nil {
 		return nil, errors.New("CSRF random source is required")
 	}
+	if config.BasePath == "" {
+		config.BasePath = "/admin"
+	}
 	return &AdminSecurity{
+		basePath:       config.BasePath,
 		usernameDigest: sha256.Sum256([]byte(config.Username)),
 		passwordDigest: sha256.Sum256([]byte(config.Password)),
 		secureCookie:   config.SecureCookie,
@@ -72,7 +78,7 @@ func (s *AdminSecurity) Wrap(next http.Handler) http.Handler {
 				return
 			}
 			http.SetCookie(writer, &http.Cookie{
-				Name: adminCSRFCookie, Value: token, Path: "/admin", HttpOnly: true,
+				Name: adminCSRFCookie, Value: token, Path: s.basePath, HttpOnly: true,
 				Secure: s.secureCookie, SameSite: http.SameSiteStrictMode,
 			})
 		}

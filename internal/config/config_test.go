@@ -392,3 +392,29 @@ func TestHeaderPolicyMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminBasePath(t *testing.T) {
+	const key = "LLMGW_ADMIN_BASE_PATH"
+	cfg, err := config.Load(lookup(validEnvironment()))
+	if err != nil || cfg.AdminBasePath != "/admin" {
+		t.Fatalf("default admin base path = %q, err = %v", cfg.AdminBasePath, err)
+	}
+	env := validEnvironment()
+	for _, path := range []string{"/admin", "/gateway/admin", "/api/my-gateway/admin", "/v1.0/~Test_2/admin"} {
+		env[key] = path
+		cfg, err := config.Load(lookup(env))
+		if err != nil || cfg.AdminBasePath != path {
+			t.Errorf("path %q: got %q, err = %v", path, cfg.AdminBasePath, err)
+		}
+	}
+	for _, path := range []string{
+		"", "/", "admin", "/gateway", "/gatewayadmin", "/x/Admin", " /admin", "/admin\t", "/é/admin", "/admin/", "https://example.org/admin", "//evil/admin",
+		"/api//admin", "/./admin", "/../admin", "/a/../admin", "/%2e%2e/admin", "/%2f/admin",
+		"/a\\b/admin", "/a?b/admin", "/a#b/admin", "/a;b/admin", "/a b/admin", "/a\r\n/admin",
+	} {
+		env[key] = path
+		if _, err := config.Load(lookup(env)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("path %q: expected %s error, got %v", path, key, err)
+		}
+	}
+}

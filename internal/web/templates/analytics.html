@@ -4,26 +4,26 @@
     <h1>Usage analytics</h1>
     <p>Request volume and token usage for the live gateway ledger.</p>
   </div>
-  <div><a class="button" href="/{{.Analytics.CSVURL}}">Download CSV</a><small class="csv-timezone">CSV timestamps: UTC</small></div>
+  <div><a class="button" href="/{{adminPath}}/{{.Analytics.CSVURL}}">Download CSV</a><small class="csv-timezone">CSV timestamps: UTC</small></div>
 </section>
 <p>Reports and CSV exports are best effort and may be incomplete. Each request can reach a different replica.</p>
-{{if or .Analytics.Dropped .Analytics.Failed}}
+<!--{{if or .Analytics.Dropped .Analytics.Failed}}-->
 <p role="status" class="notice">Data may be incomplete.
 {{if .Analytics.Dropped}}This replica has dropped {{.Analytics.Dropped}} usage records.{{end}}
 {{if .Analytics.Failed}}Writes affecting {{.Analytics.Failed}} records reported errors. Some may have been saved.{{end}}
 Counts cover all dates and filters on this replica since startup.</p>
-{{end}}
+<!--{{end}}-->
 
 <section class="analytics-filters" aria-labelledby="analytics-filter-title">
   <div class="filter-heading">
     <h2 id="analytics-filter-title">Filters</h2>
     <div class="preset-list" aria-label="Time range presets">
       {{range .Analytics.Presets}}
-        {{if .Active}}<a class="preset active" href="/{{.URL}}" aria-current="true">{{.Label}}</a>{{else}}<a class="preset" href="/{{.URL}}">{{.Label}}</a>{{end}}
+        {{if .Active}}<a class="preset active" href="/{{adminPath}}/{{.URL}}" aria-current="true">{{.Label}}</a>{{else}}<a class="preset" href="/{{adminPath}}/{{.URL}}">{{.Label}}</a>{{end}}
       {{end}}
     </div>
   </div>
-  <form method="get" action="/admin/analytics" class="analytics-filter-grid" data-range-from="{{.Analytics.FromCanonical}}" data-range-to="{{.Analytics.ToCanonical}}">
+  <form method="get" action="/{{adminPath}}/analytics" class="analytics-filter-grid" data-range-from="{{.Analytics.FromCanonical}}" data-range-to="{{.Analytics.ToCanonical}}">
     <div>
       <label for="analytics-from">From (<span data-analytics-timezone>UTC</span>)</label>
       <input id="analytics-from" name="from_local" type="datetime-local" step="60" value="{{.Analytics.FromValue}}" data-utc-input="{{.Analytics.FromValue}}" aria-describedby="analytics-from-offset analytics-range-hint" required>
@@ -62,7 +62,7 @@ Counts cover all dates and filters on this replica since startup.</p>
     </div>
     <input type="hidden" name="limit" value="{{.Analytics.Limit}}">
     <div class="filter-actions">
-      <a class="button" href="/admin/analytics">Reset</a>
+      <a class="button" href="/{{adminPath}}/analytics">Reset</a>
       <button class="button primary" type="submit">Apply</button>
     </div>
     <p id="analytics-range-hint" class="analytics-range-hint">Enter range boundaries in UTC. CSV exports use UTC.</p>
@@ -188,7 +188,7 @@ Counts cover all dates and filters on this replica since startup.</p>
     </tr>{{else}}<tr><td colspan="12" class="empty">{{if and .Analytics.Dataset.DetailsPartial (eq .Analytics.Requests.Total 0)}}No retained request details match the active filters.{{else}}No requests match the active filters.{{end}}</td></tr>{{end}}
   </tbody></table></div>
   {{if or .Analytics.HasPrevious .Analytics.HasNext}}<nav class="pagination" aria-label="Request pages">
-    {{if .Analytics.HasPrevious}}<a class="button" href="/{{.Analytics.PreviousURL}}">Previous</a>{{else}}<span></span>{{end}}
-    {{if .Analytics.HasNext}}<a class="button" href="/{{.Analytics.NextURL}}">Next</a>{{end}}
+    {{if .Analytics.HasPrevious}}<a class="button" href="/{{adminPath}}/{{.Analytics.PreviousURL}}">Previous</a>{{else}}<span></span>{{end}}
+    {{if .Analytics.HasNext}}<a class="button" href="/{{adminPath}}/{{.Analytics.NextURL}}">Next</a>{{end}}
   </nav>{{end}}
 </section>

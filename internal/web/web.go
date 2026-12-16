@@ -15,6 +15,7 @@ import (
 )
 
 type Handler struct {
+	basePath  string
 	service   *httpapi.AdminService
 	templates map[string]*template.Template
 	static    http.Handler
@@ -49,7 +50,7 @@ type analyticsPage struct {
 	UsageAvailable  string
 	HasCacheSeries  bool
 	Limit           int
-	// These links omit the leading slash, which is fixed in the templates.
+	// The templates prepend the public admin base path to these links.
 	CSVURL       string
 	Presets      []analyticsPreset
 	HasPrevious  bool
@@ -67,10 +68,21 @@ type analyticsPreset struct {
 }
 
 func New(service *httpapi.AdminService) (http.Handler, error) {
+	return NewWithBasePath(service, "")
+}
+
+// NewWithBasePath uses the validated public admin path for generated URLs only.
+func NewWithBasePath(service *httpapi.AdminService, basePath string) (http.Handler, error) {
 	if service == nil {
 		return nil, fmt.Errorf("admin web service is required")
 	}
+	if basePath == "" {
+		basePath = "/admin"
+	}
+	adminPath := strings.TrimPrefix(basePath, "/")
 	functions := template.FuncMap{
+		// Keep a literal leading slash in URL attributes.
+		"adminPath":    func() string { return adminPath },
 		"join":         strings.Join,
 		"timeValue":    timeValue,
 		"percent":      func(value float64) string { return fmt.Sprintf("%.0f%%", value*100) },
@@ -110,9 +122,9 @@ func New(service *httpapi.AdminService) (http.Handler, error) {
 			return false
 		},
 	}
-	layoutSource, err := assets.ReadFile("templates/layout.html")
+	layout, err := template.New("layout.html").Funcs(functions).ParseFS(assets, "templates/layout.html", "templates/*-request-size.html")
 	if err != nil {
-		return nil, fmt.Errorf("read layout template: %w", err)
+		return nil, fmt.Errorf("parse shared admin templates: %w", err)
 	}
 	templates := make(map[string]*template.Template, 5)
 	for _, page := range []string{"dashboard", "analytics", "clients", "keys", "backends"} {
@@ -121,9 +133,9 @@ func New(service *httpapi.AdminService) (http.Handler, error) {
 			return nil, fmt.Errorf("read %s template: %w", page, err)
 		}
 		// Name the fragments here, keeping definition directives out of HTML.
-		parsed, err := template.New("layout").Funcs(functions).Parse(string(layoutSource))
+		parsed, err := layout.Clone()
 		if err != nil {
-			return nil, fmt.Errorf("parse layout template: %w", err)
+			return nil, fmt.Errorf("clone layout template: %w", err)
 		}
 		_, err = parsed.New("content").Parse(string(contentSource))
 		if err != nil {
@@ -135,7 +147,7 @@ func New(service *httpapi.AdminService) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{service: service, templates: templates, static: http.FileServer(http.FS(staticFS))}, nil
+	return &Handler{basePath: basePath, service: service, templates: templates, static: http.FileServer(http.FS(staticFS))}, nil
 }
 
 func (h *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -174,7 +186,7 @@ func (h *Handler) analytics(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if normalized {
-		http.Redirect(writer, request, analyticsURL("/admin/analytics", values), http.StatusSeeOther)
+		http.Redirect(writer, request, analyticsURL(h.basePath+"/analytics", values), http.StatusSeeOther)
 		return
 	}
 	query, err := h.service.ParseAnalyticsQuery(values)
@@ -260,7 +272,7 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		FromCanonical: query.Filter.From.UTC().Format(time.RFC3339Nano),
 		ToCanonical:   query.Filter.To.UTC().Format(time.RFC3339Nano),
 		Limit:         query.Limit,
-		CSVURL:        analyticsURL("admin/api/analytics/export.csv", filterValues),
+		CSVURL:        analyticsURL("api/analytics/export.csv", filterValues),
 	}
 	page.SeriesFrom, page.SeriesTo = page.FromCanonical, page.ToCanonical
 	if dataset.EffectiveFrom != nil && dataset.EffectiveTo != nil {
@@ -293,7 +305,7 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		presetValues.Del("to")
 		presetValues.Set("range", preset.label)
 		page.Presets = append(page.Presets, analyticsPreset{
-			Label: preset.label, URL: analyticsURL("admin/analytics", presetValues),
+			Label: preset.label, URL: analyticsURL("analytics", presetValues),
 			Active: query.Range == preset.label || (query.Range == "" && query.Filter.To.Sub(query.Filter.From) == preset.width),
 		})
 	}
@@ -309,13 +321,13 @@ func buildAnalyticsPage(query httpapi.AnalyticsQuery, dataset analytics.Dataset,
 		} else {
 			values.Set("offset", strconv.Itoa(previous))
 		}
-		page.PreviousURL = analyticsURL("admin/analytics", values)
+		page.PreviousURL = analyticsURL("analytics", values)
 	}
 	page.HasNext = int64(query.Offset+len(requests.Requests)) < requests.Total
 	if page.HasNext {
 		values := pageValues.Clone()
 		values.Set("offset", strconv.Itoa(query.Offset+query.Limit))
-		page.NextURL = analyticsURL("admin/analytics", values)
+		page.NextURL = analyticsURL("analytics", values)
 	}
 	if len(requests.Requests) > 0 {
 		page.FirstRequest = int64(query.Offset + 1)
@@ -365,7 +377,7 @@ func (h *Handler) render(writer http.ResponseWriter, request *http.Request, name
 	data.View = h.service.View()
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(status)
-	if err := h.templates[name].ExecuteTemplate(writer, "layout", data); err != nil {
+	if err := h.templates[name].ExecuteTemplate(writer, "layout.html", data); err != nil {
 		return
 	}
 }

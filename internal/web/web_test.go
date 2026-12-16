@@ -1012,6 +1012,16 @@ func newLegacyPoolWebFixture(t *testing.T) http.Handler {
 
 func newWebFixtureWithPoolLimit(t *testing.T, records []analytics.RequestRecord, queryStore analytics.QueryStore, poolLimit int, snapshots ...func() analytics.RecorderSnapshot) http.Handler {
 	t.Helper()
+	service := newWebTestService(t, records, queryStore, poolLimit, snapshots...)
+	handler, err := web.New(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+func newWebTestService(t *testing.T, records []analytics.RequestRecord, queryStore analytics.QueryStore, poolLimit int, snapshots ...func() analytics.RecorderSnapshot) *httpapi.AdminService {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "gateway.db")
 	database, err := store.Open(context.Background(), path)
 	if err != nil {
@@ -1078,11 +1088,7 @@ func newWebFixtureWithPoolLimit(t *testing.T, records []analytics.RequestRecord,
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := web.New(service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return handler
+	return service
 }
 
 type dashboardQueryStoreStub struct {
