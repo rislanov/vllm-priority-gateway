@@ -1,0 +1,7 @@
+<fieldset class="wide"><legend>Request size limits</legend>
+  <p>Applies to pools with request size admission enabled. Zero inherits pool and class size limits or removes the client outstanding cap.</p>
+  <label>Maximum input tokens<input name="max_input_tokens" type="number" min="0" max="1000000000000" value="{{if .}}{{.MaxInputTokens}}{{else}}0{{end}}" required></label>
+  <label>Maximum output tokens<input name="max_output_tokens" type="number" min="0" max="1000000000000" value="{{if .}}{{.MaxOutputTokens}}{{else}}0{{end}}" required></label>
+  <label>Default output tokens<input name="default_output_tokens" type="number" min="0" max="1000000000000" value="{{if .}}{{.DefaultOutputTokens}}{{else}}0{{end}}" required></label>
+  <label>Maximum outstanding tokens across enabled pools<input name="max_outstanding_tokens" type="number" min="0" max="1000000000000" value="{{if .}}{{.MaxOutstandingTokens}}{{else}}0{{end}}" required></label>
+</fieldset>

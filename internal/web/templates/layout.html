@@ -4,19 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} · vLLM Priority Gateway</title>
-  <link rel="stylesheet" href="/admin/static/app.css">
-  <script defer src="/admin/static/analytics-time.js"></script>
-  <script defer src="/admin/static/app.js"></script>
+  <link rel="stylesheet" href="/{{adminPath}}/static/app.css">
+  <script defer src="/{{adminPath}}/static/analytics-time.js"></script>
+  <script defer src="/{{adminPath}}/static/app.js"></script>
 </head>
 {{if eq .Active "Dashboard"}}<body data-dashboard>{{else}}<body>{{end}}
   <header class="app-header">
-    <a class="brand" href="/admin">vLLM <span>Priority Gateway</span></a>
+    <a class="brand" href="/{{adminPath}}">vLLM <span>Priority Gateway</span></a>
     <nav aria-label="Admin navigation">
-      {{if eq .Active "Dashboard"}}<a href="/admin" aria-current="page">Dashboard</a>{{else}}<a href="/admin">Dashboard</a>{{end}}
-      {{if eq .Active "Analytics"}}<a href="/admin/analytics" aria-current="page">Analytics</a>{{else}}<a href="/admin/analytics">Analytics</a>{{end}}
-      {{if eq .Active "Clients"}}<a href="/admin/clients" aria-current="page">Clients</a>{{else}}<a href="/admin/clients">Clients</a>{{end}}
-      {{if eq .Active "API Keys"}}<a href="/admin/keys" aria-current="page">API Keys</a>{{else}}<a href="/admin/keys">API Keys</a>{{end}}
-      {{if eq .Active "Backends"}}<a href="/admin/backends" aria-current="page">Backends</a>{{else}}<a href="/admin/backends">Backends</a>{{end}}
+      {{if eq .Active "Dashboard"}}<a href="/{{adminPath}}" aria-current="page">Dashboard</a>{{else}}<a href="/{{adminPath}}">Dashboard</a>{{end}}
+      {{if eq .Active "Analytics"}}<a href="/{{adminPath}}/analytics" aria-current="page">Analytics</a>{{else}}<a href="/{{adminPath}}/analytics">Analytics</a>{{end}}
+      {{if eq .Active "Clients"}}<a href="/{{adminPath}}/clients" aria-current="page">Clients</a>{{else}}<a href="/{{adminPath}}/clients">Clients</a>{{end}}
+      {{if eq .Active "API Keys"}}<a href="/{{adminPath}}/keys" aria-current="page">API Keys</a>{{else}}<a href="/{{adminPath}}/keys">API Keys</a>{{end}}
+      {{if eq .Active "Backends"}}<a href="/{{adminPath}}/backends" aria-current="page">Backends</a>{{else}}<a href="/{{adminPath}}/backends">Backends</a>{{end}}
     </nav>
     <span class="ready"><i></i>{{if .View.Degraded}}Degraded{{else}}Ready{{end}}</span>
   </header>

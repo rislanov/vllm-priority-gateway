@@ -41,7 +41,7 @@ func (h *Handler) keys(writer http.ResponseWriter, request *http.Request) {
 		} else {
 			data.Secret, data.Error = h.mutateKey(request)
 			if request.Form.Get("action") == "revoke" {
-				location := "/admin/keys"
+				location := h.basePath + "/keys"
 				if data.Error != "" {
 					location += "?error=revoke"
 				}

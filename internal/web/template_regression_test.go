@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rislanov/vllm-priority-gateway/internal/analytics"
+	"github.com/rislanov/vllm-priority-gateway/internal/web"
 	"golang.org/x/net/html"
 )
 
@@ -172,5 +173,44 @@ func walkTemplateElements(node *html.Node, visit func(*html.Node)) {
 	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		walkTemplateElements(child, visit)
+	}
+}
+
+func TestPublicAdminLinksAndRedirects(t *testing.T) {
+	const base = "/gateway/admin"
+	store := &dashboardQueryStoreStub{page: analytics.RequestPage{Total: 3, Requests: []analytics.RequestRecord{{}}}}
+	handler, err := web.NewWithBasePath(newWebTestService(t, nil, store, 17), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/admin", "/admin/", "/admin/clients?edit=1", "/admin/keys", "/admin/backends?edit=1", "/admin/backends?edit_pool=1", "/admin/analytics?limit=1&offset=1"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		document, err := html.Parse(response.Body)
+		if response.Code != http.StatusOK || err != nil {
+			t.Fatalf("GET %s: %d, %v", path, response.Code, err)
+		}
+		walkTemplateElements(document, func(node *html.Node) {
+			for _, attr := range node.Attr {
+				switch attr.Key {
+				case "href", "action", "src":
+					if attr.Val != base && !strings.HasPrefix(attr.Val, base+"/") {
+						t.Errorf("%s: %s %s=%q outside public path", path, node.Data, attr.Key, attr.Val)
+					}
+				}
+			}
+		})
+	}
+	normalized := httptest.NewRecorder()
+	handler.ServeHTTP(normalized, httptest.NewRequest(http.MethodGet, "/admin/analytics?from_local=2026-08-26T09%3A00&to_local=2026-08-26T12%3A00", nil))
+	if normalized.Code != http.StatusSeeOther || normalized.Header().Get("Location") != base+"/analytics?from=2026-08-26T09%3A00%3A00Z&to=2026-08-26T12%3A00%3A00Z" {
+		t.Errorf("analytics normalization: %d %q", normalized.Code, normalized.Header().Get("Location"))
+	}
+	request := httptest.NewRequest(http.MethodPost, "/admin/keys", strings.NewReader("action=revoke&key_id=invalid"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != base+"/keys?error=revoke" {
+		t.Errorf("failed revoke: %d %q", response.Code, response.Header().Get("Location"))
 	}
 }

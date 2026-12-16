@@ -1052,3 +1052,23 @@ func TestAdminMutationGateReturnsSafeRetryableUnavailableError(t *testing.T) {
 		t.Fatalf("drain gate status=%d body=%s", drain.Code, drain.Body.String())
 	}
 }
+
+func TestAdminCSRFCookieUsesConfiguredPublicPath(t *testing.T) {
+	const base = "/gateway/admin"
+	security, err := httpapi.NewAdminSecurity(httpapi.AdminSecurityConfig{
+		Username: "operator", Password: "test-password", BasePath: base, SecureCookie: true,
+		Random: bytes.NewReader(bytes.Repeat([]byte{7}, 32)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/admin/api/status", nil)
+	request.SetBasicAuth("operator", "test-password")
+	request.Header.Set("X-Forwarded-Prefix", "/unexpected")
+	response := httptest.NewRecorder()
+	security.Wrap(http.NotFoundHandler()).ServeHTTP(response, request)
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Path != base || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("unexpected public CSRF cookie scope or attributes")
+	}
+}

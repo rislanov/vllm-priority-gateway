@@ -23,7 +23,45 @@ The reverse proxy must:
 - propagate client disconnects;
 - never retry inference `POST` requests;
 - expose `/v1/*` to client networks;
-- restrict `/admin/*`, `/metrics`, `/healthz`, `/readyz`, `/inference-readyz`, and `/coordination-readyz` to operator, monitoring, and load-balancer networks.
+- restrict `/admin` and its subtree (including the public prefixed route), `/metrics`, `/healthz`, `/readyz`, `/inference-readyz`, and `/coordination-readyz` to operator, monitoring, and load-balancer networks.
+
+## Admin UI behind a prefix-stripping proxy
+
+`LLMGW_ADMIN_BASE_PATH` defaults to `/admin`. Set it to the complete public
+Admin UI path, including the final `/admin`, on every serving replica.
+Use slash-separated segments containing only letters (ASCII), digits, `-`,
+`_`, `.` or `~`. Empty segments, `.`, `..`, percent escapes and a trailing
+slash are invalid in the setting. Both dashboard URLs work with or without
+a trailing slash in the browser.
+
+For example, set `LLMGW_ADMIN_BASE_PATH=/api/my-gateway/admin` and add
+these locations to an operator-only Nginx TLS virtual host with a
+`gateway` upstream. The exact match serves the dashboard without a redirect.
+The second location also covers static files and the Admin REST API.
+
+```nginx
+location = /api/my-gateway/admin {
+    proxy_redirect off;
+    proxy_pass http://gateway/admin;
+}
+location /api/my-gateway/admin/ {
+    proxy_redirect off;
+    proxy_pass http://gateway/admin/;
+}
+```
+
+The gateway still receives `/admin` and `/admin/*`. Keep the existing
+`/v1/*` routes. Forward Basic authentication and cookies unchanged. The
+gateway uses the configured path for links, redirects and the CSRF cookie.
+It ignores forwarded headers for these decisions. Leave the public
+`Location` and cookie `Path` intact at the proxy.
+
+During an upgrade keep the default until all serving replicas support this
+setting. Drain admin traffic while switching all replicas and the proxy
+to the new path. Reload open forms afterward. Restore the default and the
+matching proxy route before rolling back to a version without prefix support.
+Use the public path for all admin operations. Browsers omit the scoped CSRF
+cookie on direct requests to the internal path, so mutations there can return 403.
 
 ## Compatible PostgreSQL rolling updates
 
@@ -221,6 +259,7 @@ Restrict remote vLLM ingress to the gateway hosts at the network boundary; do no
 The Admin UI performs CSRF handling automatically. Scripts using the JSON Admin API must first make an authenticated GET to receive the `llmgw_csrf` cookie, then send both that cookie and the matching `X-CSRF-Token` header on every state-changing request. Basic authentication alone is intentionally rejected with HTTP 403. This example creates one model pool; apply the same session pattern to backend, client, and key requests:
 
 ```bash
+# With the prefix example above, use https://ops.example/api/my-gateway
 export LLMGW_ADMIN_URL='http://127.0.0.1:8080'
 export LLMGW_ADMIN_USERNAME='operator'
 
@@ -250,6 +289,8 @@ Run the checks from the operator network through the same ingress path that clie
 
 ```bash
 export LLMGW_VERIFY_URL='https://gateway.example.internal'
+# For a separate admin mount set this to e.g. https://ops.example/api/my-gateway
+export LLMGW_ADMIN_URL="$LLMGW_VERIFY_URL"
 export LLMGW_VERIFY_MODEL='qwen'
 export LLMGW_VERIFY_EXPECTED_BACKENDS=2
 export LLMGW_VERIFY_REQUEST_ID="deployment-verify-$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -271,7 +312,7 @@ Verify that enabled, non-draining backends are healthy and their vLLM metrics ar
 
 ```bash
 curl -fsS --user "$LLMGW_ADMIN_USERNAME" \
-  "$LLMGW_VERIFY_URL/admin/api/status" \
+  "$LLMGW_ADMIN_URL/admin/api/status" \
   | jq -e --argjson expected "$LLMGW_VERIFY_EXPECTED_BACKENDS" '
       [.backends[] | select(.enabled and (.draining | not))] as $eligible
       | ($eligible | length) >= $expected
@@ -294,7 +335,11 @@ curl -fsS -N "$LLMGW_VERIFY_URL/v1/completions" \
   | awk '{ sub(/\r$/, ""); if ($0 == "data: [DONE]") done=1 } END { exit(done ? 0 : 1) }'
 ```
 
-Finally, confirm that `/metrics` exposes the expected `llmgw_*` families and that the completion log contains the exact `parentRequestId`, status `200`, and a non-empty backend. For an assertion-based production-safe smoke test:
+Finally, confirm that `/metrics` exposes the expected `llmgw_*` families and that the completion log contains the exact `parentRequestId`, status `200`, and a non-empty backend. The automated smoke test below uses one base URL for health, Admin and inference.
+If only Admin has a prefix, use the separate checks above or run the smoke test
+on an operator ingress that exposes all routes under one common prefix.
+For E2E modes that mutate configuration, that prefix must match the configured
+public path before `/admin` so the cookie jar sends the CSRF cookie.
 
 ```bash
 LLMGW_E2E_MODE=smoke \

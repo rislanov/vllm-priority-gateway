@@ -328,11 +328,12 @@ func newGatewayApplication(
 		return nil, err
 	}
 	adminAPI := httpapi.NewAdminAPI(adminService)
-	adminWeb, err := web.New(adminService)
+	adminWeb, err := web.NewWithBasePath(adminService, cfg.AdminBasePath)
 	if err != nil {
 		return nil, err
 	}
 	security, err := httpapi.NewAdminSecurity(httpapi.AdminSecurityConfig{
+		BasePath: cfg.AdminBasePath,
 		Username: cfg.AdminUsername, Password: cfg.AdminPassword, Random: rand.Reader,
 	})
 	if err != nil {

@@ -25,18 +25,23 @@ function stop(code = 0) {
   for (const gateway of gateways) gateway.kill('SIGTERM');
   process.exitCode = code;
 }
-for (const port of ports) {
+// Start isolated SQLite instances first so the main health check gates all tests.
+const mounts = new Map([[18084, '/gateway/admin'], [18085, '/api/my-gateway/admin']]);
+for (const port of [...mounts.keys(), ...ports]) {
+  const basePath = mounts.get(port);
+  const usePostgres = !basePath && postgresDSN;
   if (stopping) break;
   const gateway = spawn(binary, [], {
     cwd: root, stdio: 'inherit',
     env: {
       ...env,
       LLMGW_LISTEN_ADDRESS: `127.0.0.1:${port}`,
-      LLMGW_DATABASE_PATH: join(directory, 'gateway.db'),
+      LLMGW_DATABASE_PATH: join(directory, basePath ? `gateway-${port}.db` : 'gateway.db'),
+      ...(basePath ? {LLMGW_ADMIN_BASE_PATH: basePath} : {}),
       LLMGW_ADMIN_USERNAME: 'browser-test',
       LLMGW_ADMIN_PASSWORD: 'browser-test-password-local',
       LLMGW_API_KEY_HMAC_SECRET: 'browser-test-hmac-secret-local-32-bytes',
-      ...(postgresDSN ? {
+      ...(usePostgres ? {
         LLMGW_DATABASE_DRIVER: 'postgres', LLMGW_DATABASE_URL: postgresDSN,
         LLMGW_CONFIG_POLL_INTERVAL: '100ms', LLMGW_COORDINATION_TIMEOUT: '2s',
       } : {}),
@@ -48,7 +53,7 @@ for (const port of ports) {
   // Finish one replica's startup/recovery barrier before registering the next.
   // The browser suite tests cross-replica HTTP behavior; simultaneous serializable
   // registration races have their own deterministic PostgreSQL integration tests.
-  if (postgresDSN) {
+  if (basePath || usePostgres) {
     const deadline = Date.now() + 30_000;
     while (!stopping) {
       try { if ((await fetch(`http://127.0.0.1:${port}/readyz`)).ok) break; } catch {}

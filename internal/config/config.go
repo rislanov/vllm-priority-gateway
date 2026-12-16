@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +46,7 @@ type Config struct {
 	CoordinationCompletionBacklog     int
 	EmergencyCriticalMaxInflight      int
 	EmergencyHighMaxInflight          int
+	AdminBasePath                     string
 	AdminUsername                     string
 	AdminPassword                     string
 	APIKeyHMACSecret                  []byte
@@ -94,6 +97,7 @@ func Load(lookup LookupFunc) (Config, error) {
 
 	cfg.ListenAddress = stringValue(lookup, "LLMGW_LISTEN_ADDRESS", cfg.ListenAddress)
 	cfg.DatabasePath = stringValue(lookup, "LLMGW_DATABASE_PATH", cfg.DatabasePath)
+	cfg.AdminBasePath = stringValue(lookup, "LLMGW_ADMIN_BASE_PATH", "/admin")
 	cfg.AdminUsername = stringValue(lookup, "LLMGW_ADMIN_USERNAME", "")
 	cfg.AdminPassword = stringValue(lookup, "LLMGW_ADMIN_PASSWORD", "")
 	cfg.APIKeyHMACSecret = []byte(stringValue(lookup, "LLMGW_API_KEY_HMAC_SECRET", ""))
@@ -317,7 +321,13 @@ func (c *Config) loadTransport(lookup LookupFunc) error {
 	return nil
 }
 
+// Use the same canonical, unescaped path for browser URLs and the CSRF cookie.
+var adminBasePathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*/admin$`)
+
 func (c Config) validate() error {
+	if !adminBasePathPattern.MatchString(c.AdminBasePath) || path.Clean(c.AdminBasePath) != c.AdminBasePath {
+		return errors.New("LLMGW_ADMIN_BASE_PATH must be a canonical absolute path ending in /admin with only unreserved URL characters in each segment")
+	}
 	if strings.TrimSpace(c.AdminUsername) == "" {
 		return errors.New("LLMGW_ADMIN_USERNAME is required")
 	}
