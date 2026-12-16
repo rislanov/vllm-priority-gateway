@@ -425,6 +425,9 @@ func TestManagerPoolSnapshotOverlaysLatestWaitingBeforeObserverTick(t *testing.T
 	case <-time.After(time.Second):
 		t.Fatal("worker did not start its initial metrics poll")
 	}
+	if got := manager.PoolState(999); got != domain.PoolUnavailable {
+		t.Fatalf("missing pool state = %q", got)
+	}
 	cached := manager.PoolSnapshot(9, time.Now())
 	release()
 
@@ -436,6 +439,9 @@ func TestManagerPoolSnapshotOverlaysLatestWaitingBeforeObserverTick(t *testing.T
 			pool := manager.PoolSnapshot(9, now)
 			if pool.TotalWaiting != 7 {
 				t.Fatalf("pool waiting before observer tick = %v, want latest stored 7", pool.TotalWaiting)
+			}
+			if got := manager.PoolState(9); got != domain.PoolUnavailable {
+				t.Fatalf("pool state before observer tick = %q", got)
 			}
 			if pool.State != cached.State {
 				t.Fatalf("pool state changed during read overlay: got %q want cached %q", pool.State, cached.State)

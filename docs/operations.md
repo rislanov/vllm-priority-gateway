@@ -13,7 +13,13 @@ The gateway exposes four intentionally different health signals:
 | `/inference-readyz` | At least one enabled pool and backend are eligible for inference. Returns HTTP `503` when no inference capacity is available. |
 | `/coordination-readyz` | Strict PostgreSQL coordination, compatibility, configuration-freshness, and circuit-refresh gate. Returns HTTP `503` while degraded. |
 
-Use `/inference-readyz` as the load-balancer signal for client traffic. Removing a gateway from service cannot create GPU capacity, so transient pool congestion does not make this endpoint fail.
+Use `/inference-readyz` as the load-balancer signal for client traffic.
+On startup and recovery, a healthy backend counts only after its pool is
+available for admission. The pool observer runs at the metrics interval.
+A 200 response means at least one pool and matching backend passed the
+checks. Individual requests can still hit admission limits. Check
+`/v1/load` for a specific model. Transient congestion does not fail the
+probe because removing a gateway from service cannot create GPU capacity.
 
 ## Client-side load polling
 

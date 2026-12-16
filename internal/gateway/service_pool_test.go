@@ -626,6 +626,29 @@ func TestServiceReleasesPoolLeaseWhenClientLimiterRejects(t *testing.T) {
 	assertPoolReleased(t, runtime, 2)
 }
 
+func TestInferenceReadinessWaitsForPoolAdmission(t *testing.T) {
+	service, request, runtime := newPoolService(t, poolServiceOptions{})
+	// The backend has published fresh health and metrics, but the pool
+	// observer has not yet incorporated them into the admission snapshot.
+	runtime.pool.State = domain.PoolUnavailable
+	runtime.pool.AvailableBackends = 0
+	if got := service.InferenceReadiness(); got.Status != "unavailable" || got.PoolAvailability != 0 || got.BackendAvailability != 0 {
+		t.Errorf("premature readiness: %+v", got)
+	}
+	if _, _, err := service.Forward(t.Context(), httptest.NewRecorder(), request); err == nil || err.DecisionReason != gateway.DecisionPoolUnavailable {
+		t.Fatalf("expected unavailable pool before observation, got %+v", err)
+	}
+
+	runtime.pool.State = domain.PoolNormal
+	runtime.pool.AvailableBackends = 1
+	if got := service.InferenceReadiness(); got.Status != "ready" || got.PoolAvailability != 1 || got.BackendAvailability != 1 {
+		t.Fatalf("readiness after observation: %+v", got)
+	}
+	if result, _, err := service.Forward(t.Context(), httptest.NewRecorder(), request); err != nil || result.Status != http.StatusOK {
+		t.Fatalf("first request after readiness: status=%d error=%+v", result.Status, err)
+	}
+}
+
 func TestServiceInferenceReadinessMatrix(t *testing.T) {
 	tests := []struct {
 		name                   string

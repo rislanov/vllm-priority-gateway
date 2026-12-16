@@ -112,3 +112,12 @@ object, so large final Responses events can supply actual counts. A valid
 later event can restore usage after a parsing warning. Check
 `usageDiagnostic` and `usageAvailable` together and compare TPM by replica
 version during rollout. See [operator guidance](../operations.md#inference-compression-and-token-accounting).
+
+## Inference readiness
+
+On startup and recovery, `/inference-readyz` now waits for at least one
+enabled pool to become available for admission with an eligible backend.
+This closes a window where the probe could return 200 while the first
+request still received 503. During backend replacement, an old worker
+with the same ID no longer counts toward readiness or the available
+backend count in `/v1/load`. Transient congestion does not fail the probe.

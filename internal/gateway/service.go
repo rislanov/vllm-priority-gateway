@@ -210,6 +210,15 @@ type LoadStatus struct {
 	EvaluatedAt         time.Time        `json:"evaluatedAt"`
 }
 
+// Read only the admission state when supported. A full monitor snapshot
+// also scans every worker for live waiting counts, once per pool.
+func (s *Service) poolState(poolID int64, at time.Time) domain.PoolState {
+	if runtime, ok := s.runtime.(interface{ PoolState(int64) domain.PoolState }); ok {
+		return runtime.PoolState(poolID)
+	}
+	return s.runtime.PoolSnapshot(poolID, at).State
+}
+
 func (s *Service) InferenceReadiness() InferenceReadiness {
 	snapshot := s.registry.Snapshot()
 	readiness := InferenceReadiness{Status: "unavailable", Revision: snapshot.Revision}
@@ -222,6 +231,11 @@ func (s *Service) InferenceReadiness() InferenceReadiness {
 		if !pool.Enabled {
 			continue
 		}
+		// A healthy worker can precede the pool observation used by acquirePool.
+		state := s.poolState(pool.ID, at)
+		if state == domain.PoolUnavailable {
+			continue
+		}
 		policyAvailable := !degraded
 		if degraded {
 			for clientID, access := range snapshot.Access {
@@ -229,7 +243,7 @@ func (s *Service) InferenceReadiness() InferenceReadiness {
 				if !exists || !client.Enabled || !access[pool.ID] {
 					continue
 				}
-				limit := admission.EffectiveLimit(client.PriorityClass, s.runtime.PoolSnapshot(pool.ID, at).State, client.MaxConcurrency)
+				limit := admission.EffectiveLimit(client.PriorityClass, state, client.MaxConcurrency)
 				if s.emergency.CanServe(client.PriorityClass, client.ID, limit) {
 					policyAvailable = true
 					break
@@ -300,7 +314,14 @@ func (s *Service) availableBackends(snapshot *registry.Snapshot, poolID int64, a
 		if !backend.Enabled || backend.Draining {
 			continue
 		}
-		runtime := s.runtime.Snapshot(backend.ID, at)
+		var runtime domain.BackendRuntime
+		if monitor, ok := s.runtime.(interface {
+			InferenceSnapshot(domain.Backend, time.Time) domain.BackendRuntime
+		}); ok {
+			runtime = monitor.InferenceSnapshot(backend, at)
+		} else {
+			runtime = s.runtime.Snapshot(backend.ID, at)
+		}
 		_, secretAvailable := s.upstreamSecret(backend)
 		if runtime.Healthy && runtime.MetricsFresh && runtime.CircuitAvailable && secretAvailable {
 			available++

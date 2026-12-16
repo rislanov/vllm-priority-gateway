@@ -169,11 +169,21 @@ func (m *Manager) ReconcileCurrent(current func() []domain.Backend) error {
 }
 
 func (m *Manager) Snapshot(backendID int64, at time.Time) domain.BackendRuntime {
+	return m.backendSnapshot(backendID, nil, at)
+}
+
+// InferenceSnapshot requires the same worker identity as AcquireBackend.
+// Unlike BackendHealth, it also checks the inference circuit.
+func (m *Manager) InferenceSnapshot(expected domain.Backend, at time.Time) domain.BackendRuntime {
+	return m.backendSnapshot(expected.ID, &expected, at)
+}
+
+func (m *Manager) backendSnapshot(backendID int64, expected *domain.Backend, at time.Time) domain.BackendRuntime {
 	m.mu.Lock()
 	managed := m.workers[backendID]
 	inflight := m.backendInflight[backendID]
 	m.mu.Unlock()
-	if managed == nil {
+	if managed == nil || (expected != nil && managed.worker.Backend() != *expected) {
 		return domain.BackendRuntime{BackendID: backendID, State: domain.BackendUnhealthy, GatewayInflight: inflight}
 	}
 	snapshot := m.snapshotManaged(managed, at)
@@ -194,13 +204,25 @@ func (m *Manager) BackendHealth(expected domain.Backend, at time.Time) (domain.B
 	return managed.worker.Snapshot(at), true
 }
 
+func (m *Manager) cachedPoolLocked(poolID int64) domain.PoolRuntime {
+	runtime, exists := m.poolRuntime[poolID]
+	if !exists {
+		return domain.PoolRuntime{PoolID: poolID, State: domain.PoolUnavailable}
+	}
+	return runtime
+}
+
+// PoolState reads the same observation as PoolSnapshot without collecting live counters.
+func (m *Manager) PoolState(poolID int64) domain.PoolState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cachedPoolLocked(poolID).State
+}
+
 func (m *Manager) PoolSnapshot(poolID int64, at time.Time) domain.PoolRuntime {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	runtime, exists := m.poolRuntime[poolID]
-	if !exists {
-		runtime = domain.PoolRuntime{PoolID: poolID, State: domain.PoolUnavailable}
-	}
+	runtime := m.cachedPoolLocked(poolID)
 	runtime.GatewayInflight = m.poolInflight[poolID]
 	if m.options.AdmissionRuntime != nil {
 		runtime.GatewayInflight = m.options.AdmissionRuntime.PoolInflight(poolID)
