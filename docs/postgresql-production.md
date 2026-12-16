@@ -79,22 +79,37 @@ the migration releases its table lock.
    requests and streams, then shut down all gateways gracefully. Back up the
    database and verify that the backup can be restored. Record the journal
    totals using the [release notes](releases/unreleased.md).
-3. Start one upgraded replica. Startup automatically applies migration 000008
+3. Start one upgraded replica with `LLMGW_ANALYTICS_RETENTION=0` and keep
+   ingress closed. Cleanup can otherwise run immediately and remove the
+   evidence needed for reconciliation. Startup applies migration 000008
    under the migration lock. It reads all retained requests while holding a
    share lock on `usage_requests`. Allow enough time for the scan. Configure
    default privileges for new tables or grant the runtime role the required
    SELECT, INSERT and UPDATE privileges on `usage_daily`, `usage_clients`,
    `usage_models` and `usage_detail_retention` before serving traffic.
 4. Verify clean schema 8, check the daily totals against the pre-upgrade
-   journal and open the authenticated Analytics page. The recorder can start
-   deleting expired details immediately after startup. To inspect all details
-   during validation, optionally start with `LLMGW_ANALYTICS_RETENTION=0`,
-   then restart with the intended value after validation.
+   journal and open the authenticated Analytics page. Run
+   `psql -X -f scripts/verify-analytics-upgrade.sql` from the checkout with
+   libpq configured for the target database and full read access. Allow for
+   a full scan and sort. Check that session timeouts allow this work.
+   Require exit status zero before enabling retention
+   or traffic. This one-time check compares every daily group and both
+   dimensions with retained details. It rejects an existing cleanup horizon.
+   Restart with the intended retention after successful validation.
 5. Start the remaining upgraded replicas. Check `/coordination-readyz`,
    `/inference-readyz` and `components.analytics` in the JSON body of
    `/readyz` on each replica before reopening ingress.
 
-If checks fail, keep traffic stopped. To return to v0.7.0, stop the upgraded
+If startup is interrupted, keep ingress closed and stop the candidate.
+Check `SELECT version, dirty FROM schema_migrations`. For clean schema 7,
+retry from step 3 after resolving the cause. For clean schema 8, restart
+with cleanup disabled and repeat validation. For a dirty or unexpected
+state, preserve the failed database for diagnosis and restore the verified
+backup to a fresh database before retrying. Never force a version.
+
+If checks fail, keep traffic stopped. If cleanup already ran, restore
+the verified backup to a fresh database and repeat from step 3.
+To return to v0.7.0, stop the upgraded
 group and restore the pre-upgrade backup to a separate database. Verify
 schema 7, configuration and key revocations, then start the old image against
 the restored database and check readiness. Fence the other database against
@@ -103,6 +118,33 @@ the current database and account for every change since the backup. Restoring
 the snapshot loses later changes. A manual down migration drops archived
 totals and cannot restore deleted details. Never edit `schema_migrations`
 to force startup.
+
+### Rehearse the schema 8 transition
+
+Run `make test-postgres-upgrade` with Python 3.9+, Go, Docker, Git, tar and
+full history. The test builds v0.7.0 (`4633489`), the last pre-rollup commit
+(`b97bd36`) and the checkout. It uses a disposable PostgreSQL 16 container
+and loopback fake-vLLM. No intermediate release is required.
+
+The two schema 7 gateways alternate real requests before shutdown. The test
+checks the registration fingerprint, restores a dump, interrupts startup
+while waiting for the `usage_requests` SHARE lock and checks dirty-state refusal.
+It upgrades the clean database, checks the journal checksum, totals, dimensions, charts and exports,
+and tests both older binaries for startup refusal. It then repeats the
+upgrade on a fresh restore after a v0.7.0 write. Synthetic writes on the
+discarded upgraded database are intentionally absent from that restore.
+
+Use `UPGRADE_ROWS=1000000 make test-postgres-upgrade` to increase the default
+100,000 synthetic detail rows. Set `UPGRADE_TIMEOUT` (seconds, default 180)
+to allow longer builds, restores and backfills. A queued writer lock
+measures the stall from release of a controlled barrier through lock handoff, including scheduling
+overhead. This is a proxy for the SHARE lock duration. During the blocked
+startup the listener must be closed and there must be no live registration.
+No inferences or recorder submissions are attempted during the outage.
+This test cannot establish online throughput, drops under concurrent traffic
+or safety with old writers or cleanup workers on schema 8. The SQL gate is
+an operator check. The gateway does not automatically detect a bypassing
+writer. Keep old processes fenced throughout.
 
 ### Priority reserve upgrade
 
