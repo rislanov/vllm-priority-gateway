@@ -1113,7 +1113,7 @@ func (s *dashboardQueryStoreStub) AnalyticsDashboard(context.Context, analytics.
 
 type webRuntime struct{}
 
-func (webRuntime) Reconcile([]domain.Backend) error { return nil }
+func (webRuntime) ReconcileCurrent(func() []domain.Backend) error { return nil }
 func (webRuntime) Snapshot(id int64, _ time.Time) domain.BackendRuntime {
 	return domain.BackendRuntime{BackendID: id, State: domain.BackendHealthy, Healthy: true, MetricsFresh: true, Running: 12, Waiting: 2, KVCacheUsage: .78, Pressure: .72}
 }

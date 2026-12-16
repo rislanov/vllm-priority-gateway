@@ -36,6 +36,7 @@ type Manager struct {
 	probeRenewDone chan struct{}
 	options        Options
 
+	publication    chan struct{}
 	mu             sync.Mutex
 	workers        map[int64]*managedWorker
 	poolMachine    map[int64]*pressure.PoolMachine
@@ -66,7 +67,8 @@ func NewManager(ctx context.Context, options Options) *Manager {
 	}
 	managerCtx, cancel := context.WithCancel(ctx)
 	manager := &Manager{
-		ctx: managerCtx, cancel: cancel, observerDone: make(chan struct{}), probeRenewDone: make(chan struct{}), options: options,
+		publication: make(chan struct{}, 1),
+		ctx:         managerCtx, cancel: cancel, observerDone: make(chan struct{}), probeRenewDone: make(chan struct{}), options: options,
 		workers: make(map[int64]*managedWorker), poolMachine: make(map[int64]*pressure.PoolMachine),
 		poolRuntime: make(map[int64]domain.PoolRuntime), poolInflight: make(map[int64]int),
 		probes:          make(map[uuid.UUID]coordination.ProbeIdentity),
@@ -77,7 +79,28 @@ func NewManager(ctx context.Context, options Options) *Manager {
 	return manager
 }
 
+// Reconcile installs a fixed topology. Concurrent registry publishers must
+// use ReconcileCurrent so they cannot queue a previously captured snapshot.
 func (m *Manager) Reconcile(backends []domain.Backend) error {
+	return m.ReconcileCurrent(func() []domain.Backend { return backends })
+}
+
+// ReconcileCurrent serializes snapshot selection through worker replacement.
+// Keep this separate from mu: circuit I/O and worker shutdown must not block
+// requests from inspecting workers or releasing inflight leases. Always read
+// again, even at the same revision (failed attempts and fail-closed deletes).
+func (m *Manager) ReconcileCurrent(current func() []domain.Backend) error {
+	select {
+	case m.publication <- struct{}{}:
+		defer func() { <-m.publication }()
+	case <-m.ctx.Done():
+		return m.ctx.Err()
+	}
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	backends := current()
+
 	if m.options.CircuitCoordinator != nil {
 		identities := make([]coordination.BackendIdentity, 0, len(backends))
 		for _, backend := range backends {

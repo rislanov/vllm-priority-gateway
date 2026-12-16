@@ -35,9 +35,10 @@ type Loader interface {
 }
 
 type Registry struct {
-	loader      Loader
-	current     atomic.Pointer[Snapshot]
-	publication sync.RWMutex
+	loader         Loader
+	current        atomic.Pointer[Snapshot]
+	publication    sync.RWMutex
+	backendDeletes atomic.Uint64
 }
 
 func New(loader Loader) *Registry {
@@ -49,25 +50,37 @@ func New(loader Loader) *Registry {
 }
 
 func (r *Registry) Reload(ctx context.Context) error {
-	data, err := r.loader.LoadSnapshot(ctx)
-	if err != nil {
-		return fmt.Errorf("load registry snapshot: %w", err)
-	}
-	snapshot, err := indexData(data)
-	if err != nil {
-		return err
-	}
-	r.publication.Lock()
-	defer r.publication.Unlock()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		deletes := r.backendDeletes.Load()
+		data, err := r.loader.LoadSnapshot(ctx)
+		if err != nil {
+			return fmt.Errorf("load registry snapshot: %w", err)
+		}
+		snapshot, err := indexData(data)
+		if err != nil {
+			return err
+		}
+
+		r.publication.Lock()
 		current := r.current.Load()
 		if snapshot.Revision <= current.Revision {
+			r.publication.Unlock()
 			return nil
+		}
+		// The local delete overlay keeps the previous durable revision. A load
+		// that started before deletion can therefore look newer and resurrect a
+		// backend. Retry outside the lock so reads never hold up admission.
+		if deletes != r.backendDeletes.Load() {
+			r.publication.Unlock()
+			continue
 		}
 		candidate := mergeKeyRuntimeState(snapshot, current)
-		if r.current.CompareAndSwap(current, &candidate) {
-			return nil
-		}
+		r.current.Store(&candidate)
+		r.publication.Unlock()
+		return nil
 	}
 }
 
@@ -113,6 +126,8 @@ func (r *Registry) MarkKeyRevoked(id int64, at time.Time) bool {
 func (r *Registry) MarkBackendDeleted(id int64) bool {
 	r.publication.Lock()
 	defer r.publication.Unlock()
+	// Even an ID absent from this replica may exist in a pending load.
+	r.backendDeletes.Add(1)
 	for {
 		current := r.current.Load()
 		backend, found := current.BackendsByID[id]
@@ -253,4 +268,13 @@ func indexData(data Data) (Snapshot, error) {
 		snapshot.BackendsByPool[backend.ModelPoolID] = append(snapshot.BackendsByPool[backend.ModelPoolID], backend)
 	}
 	return snapshot, nil
+}
+
+// Backends returns a detached list of all configured backends, including disabled ones.
+func (snapshot *Snapshot) Backends() []domain.Backend {
+	values := make([]domain.Backend, 0, len(snapshot.BackendsByID))
+	for _, backend := range snapshot.BackendsByID {
+		values = append(values, backend)
+	}
+	return values
 }

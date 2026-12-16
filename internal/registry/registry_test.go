@@ -310,3 +310,58 @@ func (l *sequenceLoader) LoadSnapshot(context.Context) (registry.Data, error) {
 	}
 	return result.data, result.err
 }
+
+type deleteRaceLoader struct {
+	calls           atomic.Int32
+	loaded, release chan struct{}
+}
+
+func (l *deleteRaceLoader) LoadSnapshot(ctx context.Context) (registry.Data, error) {
+	call := l.calls.Add(1)
+	data := registry.Data{Revision: int64(call), Pools: []domain.ModelPool{{ID: 1, PublicModelName: "pool"}}}
+	switch call {
+	case 1, 2:
+		data.Backends = []domain.Backend{{ID: 2, ModelPoolID: 1, Enabled: true}}
+		if call == 2 {
+			close(l.loaded)
+			select {
+			case <-l.release:
+			case <-ctx.Done():
+				return registry.Data{}, ctx.Err()
+			}
+		}
+	case 3, 4:
+		return registry.Data{}, errors.New("database unavailable")
+	}
+	return data, nil
+}
+
+func TestDelayedReloadCannotUndoBackendDeleteDuringOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	loader := &deleteRaceLoader{loaded: make(chan struct{}), release: make(chan struct{})}
+	r := registry.New(loader)
+	if err := r.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.Reload(ctx) }()
+	<-loader.loaded
+	if !r.MarkBackendDeleted(2) {
+		t.Fatal("missing original backend")
+	}
+	if err := r.Reload(ctx); err == nil {
+		t.Fatal("admin reload should fail")
+	}
+	close(loader.release)
+	err := <-done
+	if got := r.Snapshot(); len(got.BackendsByID) != 0 || len(got.BackendsByPool[1]) != 0 {
+		t.Fatal("pre-delete snapshot restored backend")
+	}
+	if err == nil {
+		t.Fatal("watcher should report failed fresh read")
+	}
+	if err := r.Reload(ctx); err != nil || r.Snapshot().Revision != 5 {
+		t.Fatalf("recovery: %v revision=%d", err, r.Snapshot().Revision)
+	}
+}

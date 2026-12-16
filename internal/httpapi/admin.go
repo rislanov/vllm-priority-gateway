@@ -36,7 +36,7 @@ type AdminRegistry interface {
 }
 
 type AdminRuntime interface {
-	Reconcile([]domain.Backend) error
+	ReconcileCurrent(func() []domain.Backend) error
 	Snapshot(int64, time.Time) domain.BackendRuntime
 	PoolSnapshot(int64, time.Time) domain.PoolRuntime
 }
@@ -497,12 +497,9 @@ func (s *AdminService) publishLocked(ctx context.Context) error {
 }
 
 func (s *AdminService) reconcileCurrentBackends() error {
-	snapshot := s.registry.Snapshot()
-	backends := make([]domain.Backend, 0, len(snapshot.BackendsByID))
-	for _, backend := range snapshot.BackendsByID {
-		backends = append(backends, backend)
-	}
-	return s.runtime.Reconcile(backends)
+	return s.runtime.ReconcileCurrent(func() []domain.Backend {
+		return s.registry.Snapshot().Backends()
+	})
 }
 
 func (s *AdminService) setDegraded(err error) {

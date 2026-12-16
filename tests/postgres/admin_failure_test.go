@@ -129,7 +129,7 @@ func TestPostgresAdminDatabaseTimeoutAfterPreflightReturnsUnavailable(t *testing
 
 type idleAdminRuntime struct{}
 
-func (idleAdminRuntime) Reconcile([]domain.Backend) error { return nil }
+func (idleAdminRuntime) ReconcileCurrent(func() []domain.Backend) error { return nil }
 func (idleAdminRuntime) PoolSnapshot(int64, time.Time) domain.PoolRuntime {
 	return domain.PoolRuntime{}
 }
