@@ -164,7 +164,7 @@ Session headers from OpenCode, Pi (PiCode), Codex, and Claude Code are also reco
 
 ## Production and operations
 
-Streaming requests default to 30 seconds for response headers and one retry on another eligible backend. Non-streaming requests default to five minutes and zero header retries. Only a JSON boolean is accepted for `stream`. Omit it for batch requests. Explicit `null` and strings return HTTP 400. Existing explicit `LLMGW_RESPONSE_HEADER_TIMEOUT` and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES` values remain in effect unless overridden per mode. See [configuration and upgrade steps](docs/operations.md#inference-header-timeouts).
+Streaming requests default to 30 seconds for response headers and one retry on another eligible backend. Non-streaming requests default to five minutes and zero header retries. Omit `stream` or use `false` or `null` for non-streaming requests. Only `true` enables streaming. Other values return HTTP 400. Existing explicit `LLMGW_RESPONSE_HEADER_TIMEOUT` and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES` values remain in effect unless overridden per mode. See [configuration and upgrade steps](docs/operations.md#inference-header-timeouts).
 
 Pools can opt into request size admission with input and output caps and an outstanding token budget. High and Critical retain emergency admission within per-replica caps. See [request size admission](docs/operations.md#request-size-admission).
 

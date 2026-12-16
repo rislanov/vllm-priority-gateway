@@ -499,7 +499,7 @@ func replaceModel(body []byte, model string) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
-var errInvalidStream = errors.New("stream must be a boolean")
+var errInvalidStream = errors.New("stream must be a boolean or null")
 
 func forceStreamingUsage(body []byte, path string) ([]byte, bool, error) {
 	var payload map[string]json.RawMessage
@@ -509,6 +509,10 @@ func forceStreamingUsage(body []byte, path string) ([]byte, bool, error) {
 	switch string(payload["stream"]) {
 	case "", "false":
 		return body, false, nil
+	case "null":
+		payload["stream"] = json.RawMessage("false")
+		encoded, err := json.Marshal(payload)
+		return encoded, false, err
 	case "true":
 	default:
 		return nil, false, errInvalidStream

@@ -1634,7 +1634,7 @@ func assertErrorCode(t *testing.T, body []byte, want string) {
 
 func TestInferenceStreamField(t *testing.T) {
 	for _, path := range []string{"/v1/chat/completions", "/v1/completions", "/v1/responses"} {
-		for _, value := range []string{"", "true", "false", "null", `"true"`, "1", "[]", "{}"} {
+		for _, value := range []string{"", "true", "false", "null", `"true"`, `"false"`, `"null"`, "0", "1", "[]", "{}"} {
 			t.Run(path+"/"+value, func(t *testing.T) {
 				raw, key := testKey(t)
 				f := &capturingForwarder{}
@@ -1648,12 +1648,26 @@ func TestInferenceStreamField(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, req)
 				switch value {
-				case "", "true", "false":
+				case "", "true", "false", "null":
 					if w.Code != 200 || f.Request().Streaming != (value == "true") {
 						t.Fatalf("status %d mode %t", w.Code, f.Request().Streaming)
 					}
+					var payload map[string]json.RawMessage
+					if err := json.Unmarshal(f.Request().Body, &payload); err != nil {
+						t.Fatal(err)
+					}
+					want := value
+					if value == "null" {
+						want = "false"
+					}
+					if string(payload["stream"]) != want || string(payload["nested"]) != `{"stream":true}` {
+						t.Fatalf("unexpected upstream payload %s", f.Request().Body)
+					}
+					if _, ok := payload["stream_options"]; ok && value != "true" {
+						t.Fatalf("non-streaming payload gained stream_options")
+					}
 				default:
-					if w.Code != 400 || !strings.Contains(w.Body.String(), "stream must be a boolean") || f.Calls() != 0 {
+					if w.Code != 400 || !strings.Contains(w.Body.String(), "stream must be a boolean or null") || f.Calls() != 0 {
 						t.Fatalf("status %d calls %d", w.Code, f.Calls())
 					}
 				}

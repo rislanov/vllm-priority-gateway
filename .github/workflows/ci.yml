@@ -33,6 +33,13 @@ jobs:
       - name: Run unit tests
         run: go test -count=1 ./cmd/... ./internal/...
 
+      - name: Check nullable stream with the OpenAI Python SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openai-sdk"
+          source "$RUNNER_TEMP/openai-sdk/bin/activate"
+          python -m pip install openai==3.69.1
+          LLMGW_TEST_OPENAI_PYTHON=1 go test -count=1 ./internal/httpapi -run '^TestOpenAIPythonStreamNone$'
+
   race:
     name: Race detector
     runs-on: ubuntu-latest
