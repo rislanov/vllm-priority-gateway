@@ -33,10 +33,10 @@ receive HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-
 ## Upgrading from schema 7
 
 1. Record the current image and settings. Keep coordination settings unchanged
-   and `LLMGW_COORDINATION_RESET_ON_START=false`. Check retention on every
-   replica **before startup**. Leave it unset for 30 days, set `2160h` to
-   retain 90 days or `0` to disable cleanup. Deletion can start immediately
-   after migration. Increasing the window later cannot recover deleted details.
+   and `LLMGW_COORDINATION_RESET_ON_START=false`. Choose the final retention
+   for all replicas (unset for 30 days, `2160h` for 90 days or `0` to disable
+   cleanup). Keep cleanup disabled until reconciliation finishes.
+   Increasing the window later cannot recover deleted details.
 2. Suspend automatic restarts, stop incoming traffic, drain requests and SSE
    streams, then shut down all old replicas gracefully.
 3. Take and verify a restorable backup. With writers stopped, record the
@@ -48,13 +48,14 @@ receive HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-
    FROM usage_requests;
    ```
 
-4. Start one upgraded gateway. It automatically migrates the database and
+4. Start one upgraded gateway with `LLMGW_ANALYTICS_RETENTION=0`. It migrates the database and
    builds totals from all remaining history, including requests older than
    the new retention window. Allow time for a full scan. No separate import
    or manual SQL migration is required.
 5. Before restoring traffic, check that the first query below returns version
    8 with `dirty=false`. Compare the second result with the **pre-upgrade**
-   snapshot. The live journal may already be smaller.
+   snapshot. Run the [full reconciliation check](../postgresql-production.md#analytics-schema-8-upgrade)
+   before restarting with the intended retention or admitting traffic.
 
    ```sql
    SELECT version, dirty FROM schema_migrations;
@@ -66,8 +67,9 @@ receive HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-
    ```
 
 6. Verify runtime permissions on the new tables, open the authenticated
-   Analytics page and check a known range. Start the remaining upgraded
-   replicas. Confirm `/coordination-readyz`, `/inference-readyz` and the
+   Analytics page and check a known range. Restart the first gateway with
+   the intended retention, then start the remaining upgraded replicas.
+   Confirm `/coordination-readyz`, `/inference-readyz` and the
    analytics component in `/readyz` on each replica before reopening traffic.
 
 ## Rollback

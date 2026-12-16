@@ -2,7 +2,7 @@ GO ?= go
 DIST ?= dist
 SEMGREP ?= semgrep
 
-.PHONY: test test-web-unit test-web test-race test-real-vllm test-postgres test-postgres-docker test-postgres-pooler vet build build-linux-amd64 build-e2e-linux-amd64 container-smoke fake-vllm loadgen clean semgrep semgrep-templates test-semgrep
+.PHONY: test test-web-unit test-web test-race test-real-vllm test-postgres test-postgres-docker test-postgres-upgrade test-postgres-pooler vet build build-linux-amd64 build-e2e-linux-amd64 container-smoke fake-vllm loadgen clean semgrep semgrep-templates test-semgrep
 
 semgrep: test-semgrep
 	SEMGREP="$(SEMGREP)" ./scripts/semgrep.sh
@@ -70,3 +70,6 @@ loadgen:
 
 clean:
 	rm -f $(DIST)/gateway-linux-amd64 $(DIST)/fake-vllm-linux-amd64 $(DIST)/loadgen-linux-amd64 $(DIST)/llmgw-e2e-linux-amd64
+
+test-postgres-upgrade:
+	GO="$(GO)" python3 scripts/test-postgres-upgrade.py
