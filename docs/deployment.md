@@ -327,4 +327,4 @@ Escrow the exact `LLMGW_API_KEY_HMAC_SECRET` with the state backup. The current 
 
 Use the `postgres` profile for two or more gateway replicas. PostgreSQL 16+, separate direct migration and runtime-pooler URLs, least-privilege roles, TLS verification, synchronous durability/failover fencing, rollout order, backup/restore, and acknowledged-data-loss disaster recovery are specified in [PostgreSQL production profile](postgresql-production.md). Do not mix a SQLite configuration store with PostgreSQL coordination. Start one replica, configure and validate it, then add only replicas with the same coordination fingerprint. Gate rollout on `/coordination-readyz` and client traffic on `/inference-readyz`.
 
-See the [analytics release notes](releases/unreleased.md) for the schema 8 maintenance window and backup requirements.
+See the [analytics release notes](releases/v0.8.0.md#migration-from-v070-to-v080) for the schema 8 maintenance window and backup requirements.
