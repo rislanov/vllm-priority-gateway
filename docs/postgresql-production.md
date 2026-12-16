@@ -78,7 +78,7 @@ the migration releases its table lock.
 2. Suspend automatic restarts of old replicas. Stop incoming traffic, drain
    requests and streams, then shut down all gateways gracefully. Back up the
    database and verify that the backup can be restored. Record the journal
-   totals using the [release notes](releases/unreleased.md).
+   totals using the [release notes](releases/v0.8.0.md#migration-from-v070-to-v080).
 3. Start one upgraded replica with `LLMGW_ANALYTICS_RETENTION=0` and keep
    ingress closed. Cleanup can otherwise run immediately and remove the
    evidence needed for reconciliation. Startup applies migration 000008
@@ -242,7 +242,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: gateway
-          image: ghcr.io/rislanov/vllm-priority-gateway:0.7.0
+          image: ghcr.io/rislanov/vllm-priority-gateway:0.8.0
           env:
             - name: LLMGW_SHUTDOWN_GRACE_PERIOD
               value: "30s"
