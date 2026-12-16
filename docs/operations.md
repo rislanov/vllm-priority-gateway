@@ -111,7 +111,7 @@ The single-replica inference admission and circuit coordinators retain idempoten
 | Request | Per-attempt wait | Additional attempts after header timeout |
 |---|---|---|
 | `stream: true` | `LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT` (30s) | `LLMGW_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES` (1) |
-| Absent or false | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT` (5m) | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES` (0) |
+| Absent, `false` or `null` | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT` (5m) | `LLMGW_NON_STREAMING_RESPONSE_HEADER_TIMEOUT_RETRIES` (0) |
 
 Each field takes its mode override, then its explicit global setting, then
 the default above. Use positive Go durations and integer retry limits 0–8.
@@ -128,11 +128,12 @@ mode overrides. To adopt the new defaults after rollout, remove both pins
 each affected mode and setting. Allow time for active requests to drain.
 Crossing schema 7 to 8 still requires the [separate stop/start procedure](coordination-compatibility.md#analytics-migration-000008).
 
-Chat Completions, Completions and Responses reject non-boolean top-level
-`stream` with HTTP 400. OpenAI Python 2.20.0 with a mock transport omitted
-the key by default on all three routes, serialized explicit `None` as
-`null`, and preserved the string `"true"`. Omit the argument or pass a
-boolean. Check deployed backend coercion and client traffic before upgrade.
+Chat Completions, Completions and Responses accept a top-level `stream`
+of `true`, `false` or `null`. The gateway forwards explicit `null` as `false`
+and leaves an omitted field absent. Both select the non-streaming policy.
+This supports OpenAI Python callers that pass `stream=None`. Strings
+(including `"true"` and `"false"`), numbers, arrays and objects return
+HTTP 400 before forwarding.
 
 Estimate batch header time from upstream queue delay, prompt processing,
 output tokens divided by measured tokens per second and margin. For example,

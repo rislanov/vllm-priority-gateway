@@ -27,8 +27,9 @@ header retries. Explicit globals still apply independently. Remove old
 `LLMGW_RESPONSE_HEADER_TIMEOUT=30s` and `LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES=1`
 pins, check mode overrides, recreate containers and verify startup logs to
 adopt the new defaults. Keep both pins for the old policy during rollout.
-Top-level `stream` must be boolean or absent. Clients sending null or strings
-receive HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-header-timeouts).
+An omitted `stream`, `false` and `null` select non-streaming mode. The gateway
+forwards explicit `null` as `false`, including OpenAI Python SDK requests with
+`stream=None`. Only `true` enables streaming. Other values return HTTP 400. Check [timeouts and drain budgets](../operations.md#inference-header-timeouts).
 
 ## Upgrading from schema 7
 
