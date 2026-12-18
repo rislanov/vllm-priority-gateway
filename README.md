@@ -70,7 +70,7 @@ The gateway does **not** deploy models, schedule GPUs, or replace Kubernetes, Sl
 
 The deployment footprint is one static Go binary and an explicitly selected persistence profile: SQLite for one replica (the default), or PostgreSQL 16+ for coordinated multi-replica production. See the [PostgreSQL production profile](docs/postgresql-production.md).
 
-PostgreSQL deployments can [run migrations separately and verify the schema at startup](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`.
+PostgreSQL deployments can [run migrations separately and verify the schema at startup](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`. [Upgrade from v0.7.0 to v0.10.0](docs/releases/v0.10.0.md).
 
 ## Engineering highlights
 
@@ -100,9 +100,9 @@ This path connects the published gateway to vLLM servers you already operate. Th
 2. Start the released image with persistent SQLite state:
 
    ```console
-   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.9.0
+   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.10.0
    docker volume create llmgw-data
-   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.9.0
+   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.10.0
    ```
 
 3. Open `http://127.0.0.1:8080/admin`, then create:

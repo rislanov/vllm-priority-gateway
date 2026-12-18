@@ -69,7 +69,7 @@ Gateway **не** развёртывает модели, не планирует 
 
 Для развёртывания нужны один статический Go-бинарник и выбранное хранилище: SQLite для одного gateway по умолчанию или PostgreSQL 16+ для нескольких реплик с общей координацией. См. [руководство PostgreSQL production](docs/postgresql-production.md).
 
-В PostgreSQL можно [вынести миграции в отдельный Job и проверять схему при запуске сервиса](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`.
+В PostgreSQL можно [вынести миграции в отдельный Job и проверять схему при запуске сервиса](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`. [Обновление с v0.7.0 до v0.10.0](docs/releases/v0.10.0.md).
 
 ## Инженерные особенности
 
@@ -98,9 +98,9 @@ Gateway **не** развёртывает модели, не планирует 
 2. Запустите опубликованный образ с постоянным SQLite volume:
 
    ```console
-   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.9.0
+   docker pull ghcr.io/rislanov/vllm-priority-gateway:0.10.0
    docker volume create llmgw-data
-   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.9.0
+   docker run -d --name vllm-priority-gateway --restart unless-stopped -p 127.0.0.1:8080:8080 --env-file .env -v llmgw-data:/data ghcr.io/rislanov/vllm-priority-gateway:0.10.0
    ```
 
 3. Откройте `http://127.0.0.1:8080/admin` и создайте:
