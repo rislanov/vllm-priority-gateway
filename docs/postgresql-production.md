@@ -11,7 +11,9 @@ Redis/Valkey is a possible future implementation of the backend-neutral coordina
 
 ## Configuration
 
-Select PostgreSQL explicitly and use a TLS-protected runtime URL:
+For automatic migration at startup, select PostgreSQL explicitly and use a
+TLS-protected runtime URL. For a [separate migration Job](#separate-migration-job-and-gateway-startup),
+keep the migration secret out of the gateway Deployment.
 
 ```bash
 LLMGW_DATABASE_DRIVER=postgres
@@ -59,9 +61,130 @@ PostgreSQL applies these maxima to every row. SQLite migration version 4 preserv
 
 Use PostgreSQL 16 or newer. Give the migration identity schema ownership and migration DDL privileges; give the runtime identity only the DML, sequence, `LISTEN`, and notification permissions required by the created schema. Do not put credentials in logs or metrics. Restrict both roles by network policy, require server verification, rotate credentials through the deployment secret mechanism, and monitor all three connection pools.
 
-Startup applies embedded, forward-only migrations under the PostgreSQL migration driver's advisory lock. `ErrNoChange` is success. A dirty migration, lock failure, unsupported server, or schema newer than the binary prevents the listener from binding. Production never runs `Down` automatically.
+With no arguments, startup applies embedded, forward-only migrations under the PostgreSQL migration driver's advisory lock. `ErrNoChange` is success. A dirty migration, lock failure, unsupported server, or schema newer than the binary prevents the listener from binding. Production never runs `Down` automatically.
 
 Configuration writes commit with `synchronous_commit=on`, increment one global revision, and notify `llmgw_config_changed`. Notifications are hints: each replica also polls with jitter and checks immediately after reconnect. Older snapshots are discarded. Admission compares the request's snapshot revision and API-key identity with PostgreSQL; a stale result forces one synchronous full reauthentication, authorization, policy-resolution, and admission retry.
+
+### Separate migration Job and gateway startup
+
+Use one image digest built from a release that supports both commands.
+**v0.9.0 and older ignore these arguments and can start the normal server.**
+Test the exact image before rollout with
+`./scripts/test-postgres-image.sh IMAGE` on a Docker host.
+
+| Invocation | Behavior |
+|---|---|
+| `/gateway` | Existing startup. SQLite is the default. PostgreSQL runs the embedded migrations before serving. |
+| `/gateway migrate` | Apply PostgreSQL migrations and exit. Requires only `LLMGW_DATABASE_MIGRATION_URL`. If specified, `LLMGW_DATABASE_DRIVER` must be `postgres`. No HTTP, registration, retention, admin credentials or API key secret. |
+| `/gateway serve --schema=verify` | Requires the normal PostgreSQL server configuration. Reads the schema version through the runtime pool before registering or listening. Never runs migrations. |
+| `/gateway healthcheck` | Check the existing HTTP listener. |
+
+Other arguments fail at startup. Both new commands require PostgreSQL 16+.
+The migration command uses the same embedded SQL and session advisory lock as
+automatic startup. Exit 0 means the target version is clean, including when
+already current. Verification requires exactly one readable, clean version
+row matching the binary (currently 8). A missing table, missing grant, wrong
+schema, dirty flag or different version stops startup. Verification checks
+migration metadata only. The analytics reconciliation below remains mandatory
+during the first transition to schema 8.
+
+**Connections and grants.** Give only the Job the direct migrator URL.
+Verified startup rejects a nonempty `LLMGW_DATABASE_MIGRATION_URL`. Point
+both roles at the same writable database and current schema. Grant the server
+`USAGE` on the schema and `SELECT` on `schema_migrations` in addition to its
+normal application and sequence privileges. Keep ownership and DDL privileges
+with the migrator. Provision grants for newly created objects before startup.
+For example, for the default schema after 000008, in addition to existing grants:
+
+```sql
+GRANT USAGE ON SCHEMA public TO llmgw_runtime;
+GRANT SELECT ON public.schema_migrations TO llmgw_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.usage_daily, public.usage_clients,
+    public.usage_models, public.usage_detail_retention TO llmgw_runtime;
+```
+
+Set `LLMGW_DATABASE_LISTEN_URL` to a direct, session-capable URL with runtime
+privileges for config and circuit notifications. It is required operationally
+when the runtime URL uses transaction pooling. Without an explicit listen URL,
+verified startup uses `LLMGW_DATABASE_URL`. Automatic startup retains the old
+fallback to the migration URL, which itself defaults to the runtime URL.
+Polling continues if notification sessions fail.
+
+**Order the release in the deployment pipeline.** Serialize deployments per
+database. For schema 7 → 8, complete steps 1–2 of the [offline procedure](#analytics-schema-8-upgrade)
+before creating the Job. A pre-upgrade hook while old writers still run is
+unsafe. The standalone command checks for live registrations on clean schema
+7 and refuses to proceed if any remain. Allow the migrator to read
+`coordination_replicas` and let stale registrations expire normally. This
+check cannot detect unregistered writers or prevent a later restart. The
+operator must keep old processes stopped throughout the upgrade.
+For other releases, check [binary compatibility](coordination-compatibility.md#migration-boundary)
+first. A Job does not make a newer schema compatible with older binaries.
+
+1. Create a new Job per attempt. Replace the image placeholder in both
+   examples with the same pinned digest. Use `kubectl create` with
+   `generateName` and capture the returned Job name.
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     generateName: gateway-migrate-
+   spec:
+     completions: 1
+     parallelism: 1
+     backoffLimit: 0
+     template:
+       spec:
+         restartPolicy: Never
+         containers:
+           - name: migrate
+             image: registry.example/gateway@sha256:REPLACE_WITH_DIGEST
+             args: ["migrate"]
+             env:
+               - name: LLMGW_DATABASE_MIGRATION_URL
+                 valueFrom:
+                   secretKeyRef: {name: gateway-migrator, key: url}
+   ```
+
+2. Require the specific Job to reach `Complete`. On failure or timeout stop
+   the release, preserve logs and check for a still-running database session
+   before deciding on recovery. Do not attach HTTP probes to the Job. For
+   Docker use `docker run --rm --no-healthcheck -e LLMGW_DATABASE_MIGRATION_URL IMAGE migrate`.
+   Budget database timeouts, Job termination grace and CI deadlines from a
+   rehearsal on restored data. SIGTERM may have to wait for a database lock.
+   After cancellation the migrator will not start another migration. It lets
+   an in-flight step finish its SQL and clean version write. A forced stop or SQL timeout can leave dirty
+   metadata. Never force the version, automatically downgrade or roll back to
+   a schema-7 writer on schema 8.
+3. Check grants and, for 7 → 8, reconcile the journal with
+   `psql -X -f scripts/verify-analytics-upgrade.sql` before starting the
+   Deployment. Require exit 0. This one-time check is only applicable before
+   any detail cleanup.
+4. Add the following container settings to the normal Deployment. Retain
+   server secrets, health probes and coordination settings. Exclude the
+   migration secret. Keep ingress closed and retention disabled through the
+   first upgrade checks. Size the server startup probe for configuration,
+   registration and recovery.
+
+   ```yaml
+   image: registry.example/gateway@sha256:REPLACE_WITH_DIGEST
+   args: ["serve", "--schema=verify"]
+   env:
+     - {name: LLMGW_DATABASE_DRIVER, value: postgres}
+     # First 7-to-8 upgrade only. Restore the desired retention after checks.
+     - {name: LLMGW_ANALYTICS_RETENTION, value: "0"}
+     - name: LLMGW_DATABASE_URL
+       valueFrom:
+         secretKeyRef: {name: gateway-runtime, key: url}
+     - name: LLMGW_DATABASE_LISTEN_URL
+       valueFrom:
+         secretKeyRef: {name: gateway-runtime, key: direct-url}
+   ```
+
+On clean schema 8, reverting to an older compatible automatic-start image
+also requires restoring its original command and connection settings. Never
+pass the new arguments to such an image.
 
 ### Analytics schema 8 upgrade
 
@@ -79,16 +202,21 @@ the migration releases its table lock.
    requests and streams, then shut down all gateways gracefully. Back up the
    database and verify that the backup can be restored. Record the journal
    totals using the [release notes](releases/v0.8.0.md#migration-from-v070-to-v080).
-3. Start one upgraded replica with `LLMGW_ANALYTICS_RETENTION=0` and keep
+3. For [separate migration](#separate-migration-job-and-gateway-startup),
+   run the Job, check grants and reconcile before starting the server.
+   Start one upgraded replica in the selected mode with
+   `LLMGW_ANALYTICS_RETENTION=0` and keep
    ingress closed. Cleanup can otherwise run immediately and remove the
-   evidence needed for reconciliation. Startup applies migration 000008
+   evidence needed for reconciliation. In automatic mode the first replica
+   applies the migration itself. Migration 000008 runs
    under the migration lock. It reads all retained requests while holding a
    share lock on `usage_requests`. Allow enough time for the scan. Configure
    default privileges for new tables or grant the runtime role the required
    SELECT, INSERT and UPDATE privileges on `usage_daily`, `usage_clients`,
    `usage_models` and `usage_detail_retention` before serving traffic.
 4. Verify clean schema 8, check the daily totals against the pre-upgrade
-   journal and open the authenticated Analytics page. Run
+   journal and open the authenticated Analytics page. If the pipeline has
+   not yet performed the reconciliation, run
    `psql -X -f scripts/verify-analytics-upgrade.sql` from the checkout with
    libpq configured for the target database and full read access. Allow for
    a full scan and sort. Check that session timeouts allow this work.
@@ -123,8 +251,14 @@ to force startup.
 
 Run `make test-postgres-upgrade` with Python 3.9+, Go, Docker, Git, tar and
 full history. The test builds v0.7.0 (`4633489`), the last pre-rollup commit
-(`b97bd36`) and the checkout. It uses a disposable PostgreSQL 16 container
+(`b97bd36`), v0.9.0 (`0b858cf`) and the checkout. It uses a disposable PostgreSQL 16 container
 and loopback fake-vLLM. No intermediate release is required.
+
+On a separate restore, the standalone command refuses a live v0.7.0 replica.
+The verified server refuses schema 7. The standalone
+command upgrades it and repeats successfully. A verified server with a
+non-owner runtime role then serves alongside v0.9.0 on schema 8. The test
+checks both dedicated LISTEN sessions and the coordination fingerprint.
 
 The two schema 7 gateways alternate real requests before shutdown. The test
 checks the registration fingerprint, restores a dump, interrupts startup

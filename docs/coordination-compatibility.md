@@ -51,7 +51,9 @@ silently discarding leases or accounting.
 
 ## Migration boundary
 
-Store.Open currently invokes golang-migrate Up on every PostgreSQL startup.
+Default PostgreSQL startup and the standalone `migrate` command invoke
+golang-migrate Up. The [verified server](postgresql-production.md#separate-migration-job-and-gateway-startup)
+requires a clean, exact schema version without running migrations.
 That migration engine expects the database's current version to exist in the
 binary's embedded migration source. An old binary can therefore fail to restart
 after a new migration, even if its already-running process can still query the

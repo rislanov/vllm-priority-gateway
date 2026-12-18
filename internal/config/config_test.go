@@ -418,3 +418,28 @@ func TestAdminBasePath(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresSocketAndListenURLs(t *testing.T) {
+	const socket = "postgres://operator@:5432/llmgw?host=/var/run/postgresql"
+	env := validEnvironment()
+	env["LLMGW_DATABASE_DRIVER"] = "postgres"
+	env["LLMGW_DATABASE_URL"] = socket
+	env["LLMGW_DATABASE_MIGRATION_URL"] = socket
+	env["LLMGW_DATABASE_LISTEN_URL"] = socket
+	cfg, err := config.Load(lookup(env))
+	if err != nil || cfg.DatabaseListenURL != socket {
+		t.Fatalf("socket URL rejected: %v", err)
+	}
+	if got, err := config.LoadMigrationURL(lookup(env)); err != nil || got != socket {
+		t.Fatalf("migration socket URL rejected: %v", err)
+	}
+	env["LLMGW_DATABASE_LISTEN_URL"] = "not-a-url"
+	if _, err := config.Load(lookup(env)); err == nil {
+		t.Fatal("invalid LISTEN URL accepted")
+	}
+	sqlite := validEnvironment()
+	sqlite["LLMGW_DATABASE_LISTEN_URL"] = socket
+	if _, err := config.Load(lookup(sqlite)); err == nil {
+		t.Fatal("SQLite accepted a PostgreSQL LISTEN URL")
+	}
+}

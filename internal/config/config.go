@@ -34,6 +34,8 @@ type Config struct {
 	DatabasePath                      string
 	DatabaseURL                       string
 	DatabaseMigrationURL              string
+	DatabaseListenURL                 string
+	VerifySchema                      bool
 	PostgresConfigMaxConns            int
 	PostgresAnalyticsMaxConns         int
 	PostgresCoordinationMaxConns      int
@@ -83,6 +85,24 @@ type Config struct {
 	ResponseHeaderTimeoutRetries      int
 	ShutdownGracePeriod               time.Duration
 	AnalyticsRetention                time.Duration
+}
+
+// LoadMigrationURL deliberately does not load server credentials or fall back
+// to the runtime pool, which may use transaction pooling.
+func LoadMigrationURL(lookup LookupFunc) (string, error) {
+	if driver := stringValue(lookup, "LLMGW_DATABASE_DRIVER", "postgres"); !strings.EqualFold(strings.TrimSpace(driver), "postgres") {
+		return "", errors.New("migrate requires PostgreSQL")
+	}
+	raw := stringValue(lookup, "LLMGW_DATABASE_MIGRATION_URL", "")
+	if !validPostgresURL(raw) {
+		return "", errors.New("migrate requires a valid LLMGW_DATABASE_MIGRATION_URL")
+	}
+	return raw, nil
+}
+
+func validPostgresURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (parsed.Scheme == "postgres" || parsed.Scheme == "postgresql") && parsed.Host != ""
 }
 
 func Load(lookup LookupFunc) (Config, error) {
@@ -485,7 +505,7 @@ func (c *Config) loadCoordination(lookup LookupFunc) error {
 			return fmt.Errorf("parse LLMGW_COORDINATION_RESET_ON_START: %w", err)
 		}
 	}
-	for _, key := range []string{"LLMGW_DATABASE_URL", "LLMGW_DATABASE_MIGRATION_URL", "LLMGW_POSTGRES_CONFIG_MAX_CONNS", "LLMGW_POSTGRES_ANALYTICS_MAX_CONNS", "LLMGW_POSTGRES_COORDINATION_MAX_CONNS", "LLMGW_CONFIG_POLL_INTERVAL", "LLMGW_COORDINATION_TIMEOUT"} {
+	for _, key := range []string{"LLMGW_DATABASE_URL", "LLMGW_DATABASE_MIGRATION_URL", "LLMGW_DATABASE_LISTEN_URL", "LLMGW_POSTGRES_CONFIG_MAX_CONNS", "LLMGW_POSTGRES_ANALYTICS_MAX_CONNS", "LLMGW_POSTGRES_COORDINATION_MAX_CONNS", "LLMGW_CONFIG_POLL_INTERVAL", "LLMGW_COORDINATION_TIMEOUT"} {
 		if _, exists := lookup(key); exists {
 			c.postgresSettingsExplicit = true
 		}
@@ -493,6 +513,7 @@ func (c *Config) loadCoordination(lookup LookupFunc) error {
 	c.DatabaseDriver = strings.ToLower(strings.TrimSpace(stringValue(lookup, "LLMGW_DATABASE_DRIVER", c.DatabaseDriver)))
 	c.DatabaseURL = stringValue(lookup, "LLMGW_DATABASE_URL", "")
 	c.DatabaseMigrationURL = stringValue(lookup, "LLMGW_DATABASE_MIGRATION_URL", "")
+	c.DatabaseListenURL = stringValue(lookup, "LLMGW_DATABASE_LISTEN_URL", "")
 
 	var err error
 	if c.PostgresConfigMaxConns, err = intValue(lookup, "LLMGW_POSTGRES_CONFIG_MAX_CONNS", c.PostgresConfigMaxConns); err != nil {
@@ -552,12 +573,11 @@ func (c Config) validateDatabaseProfile() error {
 		if strings.TrimSpace(c.DatabaseURL) == "" {
 			return errors.New("LLMGW_DATABASE_URL is required for postgres")
 		}
-		for _, raw := range []string{c.DatabaseURL, c.DatabaseMigrationURL} {
+		for _, raw := range []string{c.DatabaseURL, c.DatabaseMigrationURL, c.DatabaseListenURL} {
 			if raw == "" {
 				continue
 			}
-			parsed, err := url.Parse(raw)
-			if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Host == "" {
+			if !validPostgresURL(raw) {
 				return errors.New("invalid PostgreSQL connection URL")
 			}
 		}

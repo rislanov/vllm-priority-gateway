@@ -19,6 +19,7 @@ from contextlib import contextmanager
 GO = os.getenv("GO", "go")
 TIMEOUT = int(os.getenv("UPGRADE_TIMEOUT", "180"))
 RELEASE = "4633489e85fbd3a7d34b3383227cd844dd57d354"  # v0.7.0
+SCHEMA8 = "0b858cf6d295562268e49cd474776f30747cf7c6"  # v0.9.0
 PREVIOUS = "b97bd36f578341f08e5396be1dac5a551fd9b73e"  # parent of #73
 SECRET = "x" * 32
 KEY = "llmgw_" + "a" * 43
@@ -96,7 +97,7 @@ class Cluster:
         self.schema(7)
 
     @contextmanager
-    def gateway(self, binary, retention="0"):
+    def gateway(self, binary, retention="0", verify=False):
         host = address()
         env = {k: v for k, v in os.environ.items() if not k.startswith("LLMGW_")}
         env.update(LLMGW_DATABASE_DRIVER="postgres",
@@ -104,8 +105,13 @@ class Cluster:
                    LLMGW_ADMIN_USERNAME="operator", LLMGW_ADMIN_PASSWORD="upgrade-test-only",
                    LLMGW_API_KEY_HMAC_SECRET=SECRET, LLMGW_LISTEN_ADDRESS=host,
                    LLMGW_COORDINATION_RESET_ON_START="false", LLMGW_ANALYTICS_RETENTION=retention)
+        args = []
+        if verify:
+            args = ["serve", "--schema=verify"]
+            env["LLMGW_DATABASE_URL"] = f"postgres://runtime:test@127.0.0.1:{self.port}/{self.db}?sslmode=disable"
+            env["LLMGW_DATABASE_LISTEN_URL"] = env["LLMGW_DATABASE_URL"] + "&application_name=test_listen"
         with tempfile.TemporaryFile(mode="w+") as log:
-            with process(binary, env=env, stdout=log, stderr=sp.STDOUT) as child:
+            with process(binary, *args, env=env, stdout=log, stderr=sp.STDOUT) as child:
                 try:
                     yield child, "http://" + host, log
                 except Exception:
@@ -114,8 +120,8 @@ class Cluster:
                     raise
 
     @contextmanager
-    def serving(self, binary, retention="0"):
-        with self.gateway(binary, retention) as (child, url, _):
+    def serving(self, binary, retention="0", verify=False):
+        with self.gateway(binary, retention, verify) as (child, url, _):
             def ready():
                 if child.poll() is not None:
                     raise RuntimeError(f"{binary} exited before readiness")
@@ -145,12 +151,25 @@ class Cluster:
             if "apply PostgreSQL migrations" not in log.read():
                 raise RuntimeError("unexpected startup error")
 
+    def migrate(self, binary, refusal=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LLMGW_")}
+        env["LLMGW_DATABASE_MIGRATION_URL"] = f"postgres://postgres:test@127.0.0.1:{self.port}/{self.db}?sslmode=disable"
+        result = sp.run([binary, "migrate"], env=env, text=True, capture_output=True, timeout=TIMEOUT)
+        if refusal:
+            if result.returncode != 1 or refusal not in result.stderr:
+                raise RuntimeError(f"expected migration refusal: {refusal}, got {result.stderr}")
+            return
+        if result.returncode or "version=8 dirty=false" not in result.stdout:
+            raise RuntimeError(f"migrate failed: {result.stderr}")
+        self.schema(8)
+        self.offline()
+
     def offline(self):
         equal(self.sql("SELECT count(*) FROM coordination_replicas WHERE heartbeat_expires_at > now()"), "0")
 
 
 def build(tmp):
-    for name, ref in [("release", RELEASE), ("previous", PREVIOUS)]:
+    for name, ref in [("release", RELEASE), ("previous", PREVIOUS), ("schema8", SCHEMA8)]:
         src = tmp / (name + "-src")
         src.mkdir()
         run("git", "archive", "-o", tmp / "src.tar", ref)
@@ -289,6 +308,41 @@ def measure(pg, candidate):
     pg.offline()
 
 
+def split_upgrade(pg, tmp, ledger):
+    candidate = tmp / "gateway"
+    pg.restore("split")
+    with pg.serving(tmp / "release"):
+        pg.migrate(candidate, refusal="live gateway registrations")
+        pg.schema(7)
+    pg.offline()
+    pg.sql("""CREATE ROLE runtime LOGIN PASSWORD 'test';
+              GRANT SELECT ON schema_migrations TO runtime""")
+    with pg.gateway(candidate, verify=True) as (child, _, log):
+        equal(child.wait(15), 1)
+        log.seek(0)
+        if "schema version 7, expected 8" not in log.read():
+            raise RuntimeError("verify did not reject schema 7")
+    pg.schema(7)
+    pg.migrate(candidate)
+    pg.migrate(candidate)
+    equal(pg.ledger(), ledger)
+    pg.sql(VERIFY)
+    pg.sql("""GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO runtime;
+              REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM runtime;
+              GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO runtime""")
+    # A released auto-migrating peer and the verify-only server must coexist.
+    with pg.serving(candidate, verify=True) as url:
+        wait(lambda: pg.sql("""SELECT count(*) FROM pg_stat_activity
+                               WHERE datname=current_database() AND usename='runtime'
+                                 AND application_name='test_listen' AND query LIKE 'LISTEN %'""") == "2")
+        with pg.serving(tmp / "schema8") as peer:
+            infer(url)
+            infer(peer)
+    pg.offline()
+    pg.sql(VERIFY)
+    print("split migration and mixed schema 8 serving passed", flush=True)
+
+
 def qualify(pg, tmp, upstream, rows):
     release, previous, candidate = tmp / "release", tmp / "previous", tmp / "gateway"
     with pg.serving(release):
@@ -308,6 +362,8 @@ def qualify(pg, tmp, upstream, rows):
         pg.schema(7)
     pg.offline()
     interrupt(pg, candidate)
+    pg.migrate(candidate, refusal="is dirty")
+    split_upgrade(pg, tmp, ledger)
     pg.db = "original"
     for attempt in range(2):
         if attempt:
