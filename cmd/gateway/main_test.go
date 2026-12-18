@@ -590,7 +590,7 @@ func TestRunServesHealthAndShutsDownGracefully(t *testing.T) {
 	environment := validEnvironment(filepath.Join(t.TempDir(), "gateway.db"))
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{})
+		done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}, false)
 	}()
 
 	client := &http.Client{Timeout: 200 * time.Millisecond}
@@ -734,7 +734,7 @@ func TestRunRecordsTokenAnalyticsEndToEndWithoutPersistingBodies(t *testing.T) {
 	environment["LLMGW_SHUTDOWN_GRACE_PERIOD"] = "2s"
 	var stdout, stderr bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, mapLookup(environment), listener, &stdout, &stderr) }()
+	go func() { done <- run(ctx, mapLookup(environment), listener, &stdout, &stderr, false) }()
 
 	baseURL := "http://" + listener.Addr().String()
 	poolReady := func() bool {
@@ -1062,7 +1062,7 @@ func TestRunLetsActiveStreamFinishInsideGracePeriod(t *testing.T) {
 	environment["LLMGW_RECOVERY_AFTER"] = "1"
 	environment["LLMGW_SHUTDOWN_GRACE_PERIOD"] = "1s"
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}) }()
+	go func() { done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}, false) }()
 
 	baseURL := "http://" + listener.Addr().String()
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -1147,7 +1147,7 @@ func TestRunForceClosesActiveStreamAfterGracePeriod(t *testing.T) {
 	environment["LLMGW_RECOVERY_AFTER"] = "1"
 	environment["LLMGW_SHUTDOWN_GRACE_PERIOD"] = "30ms"
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}) }()
+	go func() { done <- run(ctx, mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}, false) }()
 
 	baseURL := "http://" + listener.Addr().String()
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -1207,7 +1207,7 @@ func TestRunRejectsMissingHMACSecretBeforeServing(t *testing.T) {
 	defer listener.Close()
 	environment := validEnvironment(filepath.Join(t.TempDir(), "gateway.db"))
 	delete(environment, "LLMGW_API_KEY_HMAC_SECRET")
-	err = run(context.Background(), mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{})
+	err = run(context.Background(), mapLookup(environment), listener, &bytes.Buffer{}, &bytes.Buffer{}, false)
 	if err == nil || !strings.Contains(err.Error(), "LLMGW_API_KEY_HMAC_SECRET") {
 		t.Fatalf("run error = %v", err)
 	}
@@ -1610,5 +1610,53 @@ func TestHeaderPolicyStartup(t *testing.T) {
 		if tc.partial && !tc.full && !strings.Contains(log, `["streaming.LLMGW_RESPONSE_HEADER_TIMEOUT_RETRIES","non_streaming.LLMGW_RESPONSE_HEADER_TIMEOUT"]`) {
 			t.Fatal(log)
 		}
+	}
+}
+
+func TestCommandRejectsUnknownArgumentsAndSQLiteSplitModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "never-created.db")
+	env := map[string]string{
+		"LLMGW_DATABASE_DRIVER": "sqlite", "LLMGW_DATABASE_PATH": path,
+		"LLMGW_ADMIN_USERNAME": "operator", "LLMGW_ADMIN_PASSWORD": "valid-test-password",
+		"LLMGW_API_KEY_HMAC_SECRET": strings.Repeat("x", 32),
+	}
+	for _, args := range [][]string{
+		{"serve"}, {"serve", "--schema=auto"}, {"migrate", "down"},
+		{"healthcheck", "extra"}, {"unknown"}, {"serve", "--schema=verify"}, {"migrate"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := runCommand(ctx, args, mapLookup(env), io.Discard, io.Discard)
+		cancel()
+		if err == nil || !(strings.Contains(err.Error(), "usage:") || strings.Contains(err.Error(), "requires")) {
+			t.Errorf("args %v: unexpected result %v", args, err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected SQLite state: %v", err)
+	}
+}
+
+func TestMigrationCommandRequiresDedicatedURLAndRedactsErrors(t *testing.T) {
+	for _, raw := range []string{"", "invalid-secret", "postgres://user:secret@host/db?sslmode=invalid"} {
+		env := map[string]string{"LLMGW_DATABASE_URL": "postgres://localhost/runtime", "LLMGW_DATABASE_MIGRATION_URL": raw}
+		var output bytes.Buffer
+		err := runCommand(context.Background(), []string{"migrate"}, mapLookup(env), &output, &output)
+		if err == nil || strings.Contains(output.String()+err.Error(), "secret") {
+			t.Fatal("expected sanitized migration failure")
+		}
+		if raw == "" && !strings.Contains(err.Error(), "LLMGW_DATABASE_MIGRATION_URL") {
+			t.Fatal("migrator must not fall back to runtime URL")
+		}
+	}
+}
+
+func TestVerifyRejectsExplicitMigrationCredentials(t *testing.T) {
+	env := validEnvironment(filepath.Join(t.TempDir(), "unused.db"))
+	env["LLMGW_DATABASE_DRIVER"] = "postgres"
+	env["LLMGW_DATABASE_URL"] = "postgres://localhost/runtime"
+	env["LLMGW_DATABASE_MIGRATION_URL"] = "postgres://owner:secret@localhost/runtime"
+	err := runCommand(context.Background(), []string{"serve", "--schema=verify"}, mapLookup(env), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "remove LLMGW_DATABASE_MIGRATION_URL") || strings.Contains(err.Error(), "secret") {
+		t.Fatal("verified server must reject an explicit migrator URL without exposing it")
 	}
 }

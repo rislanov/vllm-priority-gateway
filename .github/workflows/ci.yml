@@ -116,6 +116,9 @@ jobs:
       - name: Build Docker image
         run: docker build --tag vllm-priority-gateway:ci .
 
+      - name: Run PostgreSQL migration and verified server from one image
+        run: ./scripts/test-postgres-image.sh vllm-priority-gateway:ci
+
   browser:
     name: Admin UI browser tests
     runs-on: ubuntu-latest

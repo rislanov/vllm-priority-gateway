@@ -12,6 +12,8 @@ import (
 type Options struct {
 	DatabaseURL          string
 	MigrationURL         string
+	ListenURL            string
+	VerifySchema         bool
 	ConfigMaxConns       int
 	AnalyticsMaxConns    int
 	CoordinationMaxConns int
@@ -21,13 +23,19 @@ type Store struct {
 	config       *pgxpool.Pool
 	analytics    *pgxpool.Pool
 	coordination *pgxpool.Pool
-	migrationURL string
+	listenURL    string
 	closeOnce    sync.Once
 }
 
 func Open(ctx context.Context, options Options) (*Store, error) {
 	if options.MigrationURL == "" {
 		options.MigrationURL = options.DatabaseURL
+	}
+	if options.ListenURL == "" {
+		options.ListenURL = options.MigrationURL
+		if options.VerifySchema {
+			options.ListenURL = options.DatabaseURL
+		}
 	}
 	config, err := openPool(ctx, options.DatabaseURL, options.ConfigMaxConns)
 	if err != nil {
@@ -44,8 +52,13 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		config.Close()
 		return nil, fmt.Errorf("open PostgreSQL coordination pool: %w", err)
 	}
-	s := &Store{config: config, analytics: analytics, coordination: coordination, migrationURL: options.MigrationURL}
-	if err := s.Migrate(ctx); err != nil {
+	s := &Store{config: config, analytics: analytics, coordination: coordination, listenURL: options.ListenURL}
+	if options.VerifySchema {
+		err = verifySchema(ctx, config)
+	} else {
+		err = migrateDatabase(ctx, options.MigrationURL, false)
+	}
+	if err != nil {
 		s.Close()
 		return nil, err
 	}

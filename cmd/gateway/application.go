@@ -79,7 +79,12 @@ func newGatewayApplication(
 	case "sqlite":
 		database, err = store.Open(startupCtx, cfg.DatabasePath)
 	case "postgres":
-		database, err = pgstore.Open(startupCtx, pgstore.Options{DatabaseURL: cfg.DatabaseURL, MigrationURL: cfg.DatabaseMigrationURL, ConfigMaxConns: cfg.PostgresConfigMaxConns, AnalyticsMaxConns: cfg.PostgresAnalyticsMaxConns, CoordinationMaxConns: cfg.PostgresCoordinationMaxConns})
+		database, err = pgstore.Open(startupCtx, pgstore.Options{
+			DatabaseURL: cfg.DatabaseURL, MigrationURL: cfg.DatabaseMigrationURL,
+			ListenURL: cfg.DatabaseListenURL, VerifySchema: cfg.VerifySchema,
+			ConfigMaxConns: cfg.PostgresConfigMaxConns, AnalyticsMaxConns: cfg.PostgresAnalyticsMaxConns,
+			CoordinationMaxConns: cfg.PostgresCoordinationMaxConns,
+		})
 	}
 	if err != nil {
 		runtimeCancel()

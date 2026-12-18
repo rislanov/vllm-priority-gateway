@@ -171,15 +171,17 @@ func TestPostgresRejectsPre16Server(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	store, err := pgstore.Open(ctx, pgstore.Options{
-		DatabaseURL: dsn, MigrationURL: dsn,
-		ConfigMaxConns: 1, AnalyticsMaxConns: 1, CoordinationMaxConns: 1,
-	})
-	if store != nil {
-		_ = store.Close()
-	}
-	if err == nil {
-		t.Fatal("PostgreSQL server older than 16 was accepted")
+	for _, verify := range []bool{false, true} {
+		store, err := pgstore.Open(ctx, pgstore.Options{
+			DatabaseURL: dsn, MigrationURL: dsn, VerifySchema: verify,
+			ConfigMaxConns: 1, AnalyticsMaxConns: 1, CoordinationMaxConns: 1,
+		})
+		if store != nil {
+			_ = store.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "PostgreSQL 16 or newer") {
+			t.Fatalf("expected version rejection (verify=%v), got %v", verify, err)
+		}
 	}
 }
 

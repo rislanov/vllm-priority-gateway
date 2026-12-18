@@ -75,7 +75,7 @@ func (s *Store) watchWithConnector(ctx context.Context, interval time.Duration, 
 		jitter := time.Duration(rand.Int64N(int64(interval/5 + 1)))
 		pollAt := time.Now().Add(interval + jitter)
 		setupCtx, cancelSetup := context.WithDeadline(ctx, pollAt)
-		conn, err := connect(setupCtx, s.migrationURL)
+		conn, err := connect(setupCtx, s.listenURL)
 		if err != nil {
 			cancelSetup()
 			s.pollWait(ctx, pollAt)

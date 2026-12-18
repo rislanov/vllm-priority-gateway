@@ -70,6 +70,8 @@ The gateway does **not** deploy models, schedule GPUs, or replace Kubernetes, Sl
 
 The deployment footprint is one static Go binary and an explicitly selected persistence profile: SQLite for one replica (the default), or PostgreSQL 16+ for coordinated multi-replica production. See the [PostgreSQL production profile](docs/postgresql-production.md).
 
+PostgreSQL deployments can [run migrations separately and verify the schema at startup](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`.
+
 ## Engineering highlights
 
 - Server-side priority: inbound priority headers and JSON fields are removed and replaced with stored client policy.

@@ -69,6 +69,8 @@ Gateway **не** развёртывает модели, не планирует 
 
 Для развёртывания нужны один статический Go-бинарник и выбранное хранилище: SQLite для одного gateway по умолчанию или PostgreSQL 16+ для нескольких реплик с общей координацией. См. [руководство PostgreSQL production](docs/postgresql-production.md).
 
+В PostgreSQL можно [вынести миграции в отдельный Job и проверять схему при запуске сервиса](docs/postgresql-production.md#separate-migration-job-and-gateway-startup) — `/gateway migrate`, `/gateway serve --schema=verify`.
+
 ## Инженерные особенности
 
 - Server-side priority: входящие priority headers и JSON-поля удаляются и заменяются сохранённой policy клиента.
